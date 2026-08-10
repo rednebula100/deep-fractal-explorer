@@ -37,6 +37,7 @@ let lastStatsUpdate = 0;
 let autoPilotButton;
 let centerLockButton;
 let referenceBuildId = 0;
+let lastReferenceDepthDigits = 0;
 
 function showError(error) {
   errorMessage.textContent = error instanceof Error ? error.message : String(error);
@@ -56,10 +57,11 @@ function invalidate(interacting = controller?.interacting ?? false) {
 function updateStats(stats, timestamp) {
   if (!stats || (timestamp - lastStatsUpdate < 100 && stats.sample < stats.targetSamples)) return;
   lastStatsUpdate = timestamp;
-  document.querySelector('#zoomValue').textContent = controller.distance.toExponential(2);
+  document.querySelector('#zoomValue').textContent = controller.getZoomLabel();
   document.querySelector('#frameValue').textContent = `${stats.frameMs.toFixed(1)} ms`;
   document.querySelector('#sampleValue').textContent = `${stats.sample} / ${stats.targetSamples}`;
-  const precision = controller.distance < 2.5e-4 && Math.abs(settings.power - 8) >= 0.0005 ? 'FP32 limit' : stats.precision;
+  const precision = (controller.deepZoomActive || controller.distance < 2.5e-4)
+    && Math.abs(settings.power - 8) >= 0.0005 ? 'FP32 limit' : stats.precision;
   document.querySelector('#precisionValue').textContent = precision;
   const qualityMode = settings.highQuality ? 'HQ · ' : '';
   document.querySelector('#qualityBadge').textContent = `${stats.width}×${stats.height} · ${qualityMode}${precision}`;
@@ -105,6 +107,7 @@ async function buildReference({ automatic = false } = {}) {
   const digitsSlider = document.querySelector('#digitsSlider');
   const referenceButton = document.querySelector('#referenceBtn');
   const referenceStatus = document.querySelector('#referenceStatus');
+  const diveButton = document.querySelector('#diveBtn');
   if (Math.abs(settings.power - 8) >= 0.0005 || Math.abs(settings.distortion - 1) >= 0.0005) {
     renderer.clearReferenceOrbit();
     if (!automatic) {
@@ -115,9 +118,16 @@ async function buildReference({ automatic = false } = {}) {
   }
 
   const buildId = ++referenceBuildId;
-  const precisionDigits = Number.parseInt(digitsSlider.value, 10);
-  const referencePoint = controller.getReferencePoint();
+  const requestedDigits = Number.parseInt(digitsSlider.value, 10);
+  const depthDigits = Math.ceil(controller.getDepthDigits());
+  const precisionDigits = Math.min(2000, Math.max(requestedDigits, depthDigits + 80));
+  const willUseExtendedRange = controller.deepZoomActive || controller.distance < 2.5e-3;
+  const referenceIterations = willUseExtendedRange
+    ? Math.min(320, Math.max(64, settings.orbitIterations, 48 + Math.ceil(depthDigits * 1.1)))
+    : settings.orbitIterations;
+  const referenceCenter = controller.getReferenceCenter(precisionDigits);
   referenceButton.disabled = true;
+  if (automatic) diveButton.disabled = true;
   referenceStatus.dataset.state = 'working';
   referenceStatus.textContent = automatic
     ? `Auto-rebasing ${precisionDigits}-digit GPU reference...`
@@ -125,30 +135,60 @@ async function buildReference({ automatic = false } = {}) {
   try {
     const reference = await referenceClient.compute({
       center: {
-        x: referencePoint.x.toPrecision(17),
-        y: referencePoint.y.toPrecision(17),
-        z: referencePoint.z.toPrecision(17),
+        x: referenceCenter.x,
+        y: referenceCenter.y,
+        z: referenceCenter.z,
       },
       precisionDigits,
-      iterations: settings.orbitIterations,
+      iterations: referenceIterations,
       includeExact: false,
       includeJacobians: true,
+      jacobianPrecision: 'float64',
+      refineSurface: willUseExtendedRange ? {
+        direction: controller.getReferenceDirection(),
+        scale: controller.getScaleDecimal(precisionDigits),
+        iterations: 64,
+        refinementBits: depthDigits < 10 ? 20 : 16,
+        interiorBias: 0.002,
+      } : undefined,
     });
     if (buildId !== referenceBuildId) return;
+    if (reference.refinement && (!reference.refinement.bracketed || reference.escaped)) {
+      if (automatic) controller.rollbackDeepDive();
+      referenceStatus.dataset.state = 'error';
+      referenceStatus.textContent = reference.refinement.bracketed
+        ? 'Boundary reference escaped after interior bias; the last deep step was rolled back.'
+        : 'Boundary lock was lost; the last deep step was rolled back.';
+      return;
+    }
     latestReference = reference;
     const singularNote = reference.singularSteps ? ` · ${reference.singularSteps} singular` : '';
+    const refinementNote = reference.refinement
+      ? reference.refinement.bracketed
+        ? ` · boundary refined (${reference.refinement.arithmetic})`
+        : ' · boundary bracket missed'
+      : '';
     if (reference.singularSteps) renderer.clearReferenceOrbit();
-    else renderer.setReferenceOrbit(reference);
+    else {
+      renderer.setReferenceOrbit(reference);
+      if (controller.deepZoomActive || controller.distance < 2.5e-3) {
+        controller.activateDeepZoom(reference.center, precisionDigits);
+        lastReferenceDepthDigits = Math.floor(controller.getDepthDigits());
+      }
+    }
     referenceStatus.dataset.state = reference.singularSteps ? 'error' : 'success';
     const gpuState = reference.singularSteps ? 'GPU rejected' : automatic ? 'GPU auto-rebased' : 'GPU reference ready';
-    referenceStatus.textContent = `${precisionDigits} digits · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${singularNote}`;
+    referenceStatus.textContent = `${precisionDigits} digits · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${singularNote}${refinementNote}`;
   } catch (error) {
     if (buildId === referenceBuildId && error?.name !== 'AbortError') {
       referenceStatus.dataset.state = 'error';
       referenceStatus.textContent = error instanceof Error ? error.message : String(error);
     }
   } finally {
-    if (buildId === referenceBuildId) referenceButton.disabled = false;
+    if (buildId === referenceBuildId) {
+      referenceButton.disabled = false;
+      diveButton.disabled = false;
+    }
   }
 }
 
@@ -234,9 +274,16 @@ function bindUi() {
     invalidate(false);
   });
 
-  document.querySelector('#resetBtn').addEventListener('click', () => controller.reset());
+  document.querySelector('#resetBtn').addEventListener('click', () => {
+    lastReferenceDepthDigits = 0;
+    controller.reset();
+  });
   document.querySelector('#diveBtn').addEventListener('click', () => {
-    if (controller.dive() && controller.distance < 2.5e-3) buildReference({ automatic: true });
+    if (!controller.dive()) return;
+    const depthDigits = Math.floor(controller.getDepthDigits());
+    const needsFirstReference = !controller.deepZoomActive && controller.distance < 2.5e-3;
+    const needsDeepRebase = controller.deepZoomActive && depthDigits - lastReferenceDepthDigits >= 2;
+    if (needsFirstReference || needsDeepRebase) buildReference({ automatic: true });
   });
   document.querySelector('#randomizeBtn').addEventListener('click', () => {
     const powers = [4, 6, 8, 8, 8, 10, 12];

@@ -1,11 +1,63 @@
-import { computeReferenceOrbit } from './mandelbulbReference.js';
+import {
+  computeReferenceOrbit,
+  createDecimalType,
+  refineReferenceCenter,
+  refineReferenceCenterNumber,
+} from './mandelbulbReference.js';
+
+function offsetCenter(center, direction, scale, factor, precisionDigits) {
+  const DecimalType = createDecimalType(precisionDigits);
+  const distance = new DecimalType(scale).times(factor);
+  return {
+    x: new DecimalType(center.x).plus(distance.times(direction.x)).toString(),
+    y: new DecimalType(center.y).plus(distance.times(direction.y)).toString(),
+    z: new DecimalType(center.z).plus(distance.times(direction.z)).toString(),
+  };
+}
 
 self.addEventListener('message', (event) => {
   const { requestId, type, options } = event.data;
   if (type !== 'compute-reference') return;
   const started = performance.now();
   try {
-    const result = computeReferenceOrbit(options);
+    const useFloat64Refinement = options.refineSurface && Number(options.refineSurface.scale) >= 1e-9;
+    const refinement = options.refineSurface
+      ? (useFloat64Refinement ? refineReferenceCenterNumber : refineReferenceCenter)({
+        center: options.center,
+        direction: options.refineSurface.direction,
+        scale: options.refineSurface.scale,
+        precisionDigits: options.precisionDigits,
+        iterations: options.refineSurface.iterations ?? options.iterations,
+        bailout: options.bailout ?? 4,
+        refinementBits: options.refineSurface.refinementBits ?? 36,
+      })
+      : null;
+    const baseCenter = refinement?.center ?? options.center;
+    const requestedBias = options.refineSurface?.interiorBias ?? 0;
+    const biasFactors = refinement?.bracketed && requestedBias > 0
+      ? [requestedBias, requestedBias * 4, requestedBias * 16]
+      : [0];
+    let result;
+    let appliedBias = 0;
+    for (const biasFactor of biasFactors) {
+      const candidateCenter = biasFactor > 0
+        ? offsetCenter(
+          baseCenter,
+          options.refineSurface.direction,
+          options.refineSurface.scale,
+          biasFactor,
+          options.precisionDigits,
+        )
+        : baseCenter;
+      result = computeReferenceOrbit({
+        ...options,
+        center: candidateCenter,
+        refineSurface: undefined,
+      });
+      appliedBias = biasFactor;
+      if (!result.escaped) break;
+    }
+    if (refinement) result.refinement = { ...refinement, interiorBias: appliedBias };
     const durationMs = performance.now() - started;
     self.postMessage(
       { type: 'reference-complete', requestId, result: { ...result, durationMs } },

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { BinaryScale } from '../precision/BinaryScale.js';
+import { DecimalVector3 } from '../precision/DecimalVector3.js';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const DEFAULT_VIEW = Object.freeze({
@@ -74,6 +76,10 @@ export class CameraController {
     this.centerLocked = false;
     this.interactionTimer = 0;
     this.minimumDistance = 5e-11;
+    this.deepZoomActive = false;
+    this.deepScale = null;
+    this.deepAnchor = null;
+    this.deepCameraOrigin = new THREE.Vector3();
     this.#bindEvents();
     this.updateBasis();
   }
@@ -94,6 +100,9 @@ export class CameraController {
       this.drag.x = event.clientX;
       this.drag.y = event.clientY;
 
+      if (this.drag.pan && this.deepZoomActive) {
+        return;
+      }
       if (this.drag.pan && !this.centerLocked) {
         const worldPerPixel = 2 * this.distance * Math.tan(THREE.MathUtils.degToRad(this.fov * 0.5)) / Math.max(1, this.canvas.clientHeight);
         this.target.addScaledVector(this.right, -deltaX * worldPerPixel);
@@ -117,6 +126,13 @@ export class CameraController {
       if (this.autoPilot) this.setAutoPilot(false);
       this.#updatePointer(event);
       const factor = Math.exp(THREE.MathUtils.clamp(event.deltaY, -180, 180) * 0.0016);
+      if (this.deepZoomActive) {
+        this.deepScale.multiply(factor);
+        this.updateBasis();
+        this.#markInteraction();
+        this.onChange(true);
+        return;
+      }
       if (factor < 1 && !this.centerLocked) {
         const hit = this.#findFocusPoint(this.pointer.x, this.pointer.y);
         if (hit) {
@@ -165,7 +181,9 @@ export class CameraController {
     for (let step = 0; step < 180 && travel <= bounds[1]; step += 1) {
       point.copy(ray).multiplyScalar(travel).add(this.position);
       const distance = Math.abs(mandelbulbDistance(point, settings.power, Math.min(settings.orbitIterations, 20), settings.distortion));
-      if (distance < epsilon) return point.clone();
+      if (distance < epsilon) {
+        return point.clone();
+      }
       travel += Math.max(distance * 0.65, epsilon * 0.35);
     }
     return null;
@@ -173,11 +191,22 @@ export class CameraController {
 
   updateBasis() {
     const sinPhi = Math.sin(this.phi);
-    this.position.set(
+    const orbitDirection = this.deepCameraOrigin.set(
       Math.sin(this.theta) * sinPhi,
       Math.cos(this.phi),
       Math.cos(this.theta) * sinPhi,
-    ).multiplyScalar(this.distance).add(this.target);
+    ).normalize();
+    if (this.deepZoomActive) {
+      const representableDistance = this.deepScale.toNumber();
+      this.distance = representableDistance;
+      this.position.copy(this.target);
+      if (representableDistance > 0) this.position.addScaledVector(orbitDirection, representableDistance);
+      this.forward.copy(orbitDirection).negate();
+      this.right.crossVectors(this.forward, WORLD_UP).normalize();
+      this.up.crossVectors(this.right, this.forward).normalize();
+      return;
+    }
+    this.position.copy(orbitDirection).multiplyScalar(this.distance).add(this.target);
     this.forward.copy(this.target).sub(this.position).normalize();
     this.right.crossVectors(this.forward, WORLD_UP).normalize();
     const horizontalFraming = this.distance
@@ -208,6 +237,9 @@ export class CameraController {
     this.theta = DEFAULT_VIEW.theta;
     this.phi = DEFAULT_VIEW.phi;
     this.distance = DEFAULT_VIEW.distance;
+    this.deepZoomActive = false;
+    this.deepScale = null;
+    this.deepAnchor = null;
     this.fov = DEFAULT_VIEW.fov;
     this.updateBasis();
     this.onStateChange();
@@ -217,6 +249,9 @@ export class CameraController {
   setAutoPilot(enabled) {
     this.autoPilot = enabled;
     if (enabled) {
+      this.deepZoomActive = false;
+      this.deepScale = null;
+      this.deepAnchor = null;
       this.target.set(0, 0, 0);
       this.distance = DEFAULT_VIEW.distance;
       this.updateBasis();
@@ -227,7 +262,7 @@ export class CameraController {
 
   setCenterLocked(enabled) {
     this.centerLocked = enabled;
-    if (enabled) {
+    if (enabled && !this.deepZoomActive) {
       this.target.set(0, 0, 0);
       this.updateBasis();
     }
@@ -239,7 +274,74 @@ export class CameraController {
     return this.#findFocusPoint(0, 0) ?? this.target.clone();
   }
 
+  getReferenceCenter(precisionDigits = 160) {
+    if (this.deepAnchor) return this.deepAnchor.toStrings();
+    const point = this.getReferencePoint();
+    return DecimalVector3.fromNumbers(point.x, point.y, point.z, precisionDigits).toStrings();
+  }
+
+  getReferenceDirection() {
+    return {
+      x: this.forward.x.toPrecision(17),
+      y: this.forward.y.toPrecision(17),
+      z: this.forward.z.toPrecision(17),
+    };
+  }
+
+  activateDeepZoom(center, precisionDigits = 160) {
+    if (!this.deepScale) this.deepScale = BinaryScale.fromNumber(Math.max(this.distance, Number.MIN_VALUE));
+    if (!this.deepZoomActive) {
+      const orbitDirection = this.forward.clone().negate().normalize();
+      this.phi = Math.acos(THREE.MathUtils.clamp(orbitDirection.y, -1, 1));
+      this.theta = Math.atan2(orbitDirection.x, orbitDirection.z);
+    }
+    this.deepAnchor = new DecimalVector3(center.x, center.y, center.z, precisionDigits);
+    const numericCenter = this.deepAnchor.toNumbers();
+    this.target.set(numericCenter.x, numericCenter.y, numericCenter.z);
+    this.deepZoomActive = true;
+    this.updateBasis();
+    this.onStateChange();
+    this.onChange(false);
+  }
+
+  getScaleDescriptor() {
+    const scale = this.deepZoomActive
+      ? this.deepScale
+      : BinaryScale.fromNumber(Math.max(this.distance, Number.MIN_VALUE));
+    return scale.toJSON();
+  }
+
+  getScaleDecimal(precisionDigits = 160) {
+    const scale = this.deepZoomActive
+      ? this.deepScale
+      : BinaryScale.fromNumber(Math.max(this.distance, Number.MIN_VALUE));
+    return scale.toDecimalString(precisionDigits);
+  }
+
+  getZoomLabel() {
+    return this.deepZoomActive ? this.deepScale.format() : this.distance.toExponential(2);
+  }
+
+  getDepthDigits() {
+    return this.deepZoomActive ? this.deepScale.decimalDigitsBelowOne() : Math.max(0, -Math.log10(this.distance));
+  }
+
+  rollbackDeepDive(factor = 10) {
+    if (!this.deepZoomActive) return false;
+    this.deepScale.multiply(factor);
+    this.updateBasis();
+    this.onChange(false);
+    return true;
+  }
+
   dive(factor = 0.1) {
+    if (this.deepZoomActive) {
+      this.deepScale.multiply(factor);
+      this.updateBasis();
+      this.#markInteraction();
+      this.onChange(true);
+      return true;
+    }
     const hit = this.#findFocusPoint(0, 0);
     if (!hit) return false;
     if (!this.centerLocked) this.target.copy(hit);
