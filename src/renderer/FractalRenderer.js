@@ -1,8 +1,34 @@
 import * as THREE from 'three';
 import { calculateInternalSize, sampleJitter, splitVector3 } from '../engine/precision.js';
+import { calculateExportSize, exportSampleCount } from '../engine/quality.js';
 import { displayFragmentShader, fractalFragmentShader, fullscreenVertexShader } from './shaders.js';
 
 const fullscreenCamera = new THREE.Camera();
+
+function nextPaint() {
+  return new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
+function encodePixelsAsPng(pixels, width, height) {
+  const flipped = new Uint8ClampedArray(pixels.length);
+  const rowLength = width * 4;
+  for (let sourceRow = 0; sourceRow < height; sourceRow += 1) {
+    const targetRow = height - sourceRow - 1;
+    flipped.set(pixels.subarray(sourceRow * rowLength, (sourceRow + 1) * rowLength), targetRow * rowLength);
+  }
+  const exportCanvas = document.createElement('canvas');
+  exportCanvas.width = width;
+  exportCanvas.height = height;
+  const context = exportCanvas.getContext('2d', { alpha: false });
+  if (!context) throw new Error('The browser could not create an export canvas.');
+  context.putImageData(new ImageData(flipped, width, height), 0, 0);
+  return new Promise((resolve, reject) => {
+    exportCanvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('The browser could not encode the high-resolution PNG.'));
+    }, 'image/png');
+  });
+}
 
 export class FractalRenderer {
   constructor(canvas, settings) {
@@ -30,6 +56,7 @@ export class FractalRenderer {
     this.targetHeight = 0;
     this.lastFrameMs = 0;
     this.averageFrameMs = 16;
+    this.exporting = false;
     this.frameType = this.renderer.extensions.has('EXT_color_buffer_float') ? THREE.HalfFloatType : THREE.UnsignedByteType;
     this.positionHigh = new THREE.Vector3();
     this.positionLow = new THREE.Vector3();
@@ -44,6 +71,8 @@ export class FractalRenderer {
       uOrbitIterations: { value: settings.orbitIterations },
       uDeepMode: { value: 0 },
       uXray: { value: 0 },
+      uHighQuality: { value: 0 },
+      uColorAnimation: { value: 0 },
       uTime: { value: 0 },
       uPower: { value: settings.power },
       uDistortion: { value: settings.distortion },
@@ -57,7 +86,8 @@ export class FractalRenderer {
       uCameraForward: { value: new THREE.Vector3() },
       uCameraRight: { value: new THREE.Vector3() },
       uCameraUp: { value: new THREE.Vector3() },
-      uBaseColor: { value: new THREE.Color(settings.color) },
+      uColorA: { value: new THREE.Color(settings.colorA) },
+      uColorB: { value: new THREE.Color(settings.colorB) },
     };
 
     const geometry = new THREE.PlaneGeometry(2, 2);
@@ -97,7 +127,9 @@ export class FractalRenderer {
   }
 
   #desiredScale() {
-    const base = this.settings.renderScale;
+    const base = this.settings.highQuality && !this.interacting
+      ? Math.max(this.settings.renderScale, 1.25)
+      : this.settings.renderScale;
     return this.interacting && this.settings.adaptive ? base * 0.62 : base;
   }
 
@@ -137,7 +169,10 @@ export class FractalRenderer {
   }
 
   hasWork() {
-    const targetSamples = this.interacting ? 1 : this.settings.idleSamples;
+    if (this.exporting) return false;
+    const targetSamples = this.interacting
+      ? 1
+      : this.settings.highQuality ? Math.max(this.settings.idleSamples, 64) : this.settings.idleSamples;
     return this.sampleIndex < targetSamples;
   }
 
@@ -159,9 +194,11 @@ export class FractalRenderer {
       : this.settings.maxSteps;
     uniforms.uOrbitIterations.value = this.interacting && this.settings.adaptive
       ? Math.max(8, this.settings.orbitIterations - 3)
-      : this.settings.orbitIterations;
+      : this.settings.highQuality ? Math.max(20, this.settings.orbitIterations) : this.settings.orbitIterations;
     uniforms.uDeepMode.value = deepMode ? 1 : 0;
     uniforms.uXray.value = this.settings.xray ? 1 : 0;
+    uniforms.uHighQuality.value = this.settings.highQuality ? 1 : 0;
+    uniforms.uColorAnimation.value = this.settings.colorAnimation ? 1 : 0;
     uniforms.uTime.value = timeSeconds;
     uniforms.uPower.value = this.settings.power;
     uniforms.uDistortion.value = this.settings.distortion;
@@ -173,7 +210,8 @@ export class FractalRenderer {
     uniforms.uCameraForward.value.copy(camera.forward);
     uniforms.uCameraRight.value.copy(camera.right);
     uniforms.uCameraUp.value.copy(camera.up);
-    uniforms.uBaseColor.value.set(this.settings.color);
+    uniforms.uColorA.value.set(this.settings.colorA);
+    uniforms.uColorB.value.set(this.settings.colorB);
 
     this.renderer.setRenderTarget(this.writeTarget);
     this.renderer.setViewport(0, 0, this.targetWidth, this.targetHeight);
@@ -194,25 +232,114 @@ export class FractalRenderer {
     return {
       frameMs: this.averageFrameMs,
       sample: this.sampleIndex,
-      targetSamples: this.interacting ? 1 : this.settings.idleSamples,
+      targetSamples: this.interacting
+        ? 1
+        : this.settings.highQuality ? Math.max(this.settings.idleSamples, 64) : this.settings.idleSamples,
       precision: deepMode ? 'DF48' : 'FP32',
       width: this.targetWidth,
       height: this.targetHeight,
     };
   }
 
-  saveScreenshot(filename = 'deep-fractal.png') {
-    this.renderer.setRenderTarget(null);
-    this.renderer.setViewport(0, 0, this.renderer.domElement.width, this.renderer.domElement.height);
-    this.renderer.render(this.displayScene, fullscreenCamera);
-    this.canvas.toBlob((blob) => {
-      if (!blob) return;
+  async saveHighResScreenshot(filename, camera, { scale = 2, aaQuality = 2, onProgress = () => {} } = {}) {
+    if (this.exporting) throw new Error('A high-resolution export is already running.');
+    const samples = exportSampleCount(aaQuality);
+    const viewportWidth = Math.max(1, this.canvas.clientWidth || window.innerWidth);
+    const viewportHeight = Math.max(1, this.canvas.clientHeight || window.innerHeight);
+    const [width, height] = calculateExportSize(
+      viewportWidth,
+      viewportHeight,
+      scale,
+      this.renderer.capabilities.maxTextureSize,
+    );
+    this.exporting = true;
+
+    const accumulationOptions = {
+      type: this.frameType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      colorSpace: THREE.NoColorSpace,
+    };
+    const exportOptions = {
+      type: THREE.UnsignedByteType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      colorSpace: THREE.NoColorSpace,
+    };
+    let exportRead = new THREE.WebGLRenderTarget(width, height, accumulationOptions);
+    let exportWrite = new THREE.WebGLRenderTarget(width, height, accumulationOptions);
+    const encodedTarget = new THREE.WebGLRenderTarget(width, height, exportOptions);
+    const uniforms = this.fractalUniforms;
+    const savedDisplayTexture = this.displayUniforms.uTexture.value;
+
+    try {
+      const deepMode = camera.distance < 2.5e-4 && Math.abs(this.settings.power - 8) < 0.0005;
+      const tangent = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+      splitVector3(camera.position, this.positionHigh, this.positionLow);
+      uniforms.uResolution.value.set(width, height);
+      uniforms.uMaxSteps.value = Math.max(320, this.settings.maxSteps);
+      uniforms.uOrbitIterations.value = Math.max(20, this.settings.orbitIterations);
+      uniforms.uDeepMode.value = deepMode ? 1 : 0;
+      uniforms.uXray.value = this.settings.xray ? 1 : 0;
+      uniforms.uHighQuality.value = 1;
+      uniforms.uColorAnimation.value = this.settings.colorAnimation ? 1 : 0;
+      uniforms.uTime.value = performance.now() * 0.001;
+      uniforms.uPower.value = this.settings.power;
+      uniforms.uDistortion.value = this.settings.distortion;
+      uniforms.uContrast.value = this.settings.contrast;
+      uniforms.uLightAngle.value = this.settings.lightAngle;
+      uniforms.uCameraDistance.value = camera.distance;
+      uniforms.uFovTangent.value = tangent;
+      uniforms.uPixelWorld.value = (2 * camera.distance * tangent) / height;
+      uniforms.uCameraForward.value.copy(camera.forward);
+      uniforms.uCameraRight.value.copy(camera.right);
+      uniforms.uCameraUp.value.copy(camera.up);
+      uniforms.uColorA.value.set(this.settings.colorA);
+      uniforms.uColorB.value.set(this.settings.colorB);
+
+      for (let sample = 0; sample < samples; sample += 1) {
+        const [jitterX, jitterY] = sampleJitter(sample);
+        this.jitter.set(jitterX, jitterY);
+        uniforms.uPrevious.value = exportRead.texture;
+        uniforms.uSampleIndex.value = sample;
+        this.renderer.setRenderTarget(exportWrite);
+        this.renderer.setViewport(0, 0, width, height);
+        this.renderer.render(this.fractalScene, fullscreenCamera);
+        [exportRead, exportWrite] = [exportWrite, exportRead];
+        onProgress({ completed: sample + 1, total: samples, width, height });
+        await nextPaint();
+      }
+
+      this.displayUniforms.uTexture.value = exportRead.texture;
+      this.renderer.setRenderTarget(encodedTarget);
+      this.renderer.setViewport(0, 0, width, height);
+      this.renderer.render(this.displayScene, fullscreenCamera);
+      const pixels = new Uint8Array(width * height * 4);
+      this.renderer.readRenderTargetPixels(encodedTarget, 0, 0, width, height, pixels);
+      const blob = await encodePixelsAsPng(pixels, width, height);
       const link = document.createElement('a');
       link.download = filename;
       link.href = URL.createObjectURL(blob);
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    }, 'image/png');
+      return { width, height, samples };
+    } finally {
+      exportRead.dispose();
+      exportWrite.dispose();
+      encodedTarget.dispose();
+      this.displayUniforms.uTexture.value = savedDisplayTexture;
+      uniforms.uResolution.value.set(this.targetWidth, this.targetHeight);
+      this.renderer.setRenderTarget(null);
+      this.renderer.setViewport(0, 0, this.renderer.domElement.width, this.renderer.domElement.height);
+      this.exporting = false;
+      this.invalidate(false);
+    }
   }
 
   dispose() {

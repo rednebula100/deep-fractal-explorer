@@ -8,13 +8,18 @@ const settings = {
   power: 8,
   orbitIterations: 16,
   distortion: 1,
-  color: '#78c7ff',
+  colorA: '#80ccff',
+  colorB: '#ffffff',
   contrast: 0.7,
   lightAngle: 0.8,
-  maxSteps: 180,
+  maxSteps: 200,
   idleSamples: 24,
   renderScale: 1,
+  exportAA: 2,
+  exportScale: 2,
   adaptive: true,
+  highQuality: false,
+  colorAnimation: false,
   xray: false,
 };
 
@@ -29,7 +34,8 @@ let animationFrame = 0;
 let lastTimestamp = performance.now();
 let colorDrift = false;
 let lastStatsUpdate = 0;
-const animatedColor = new THREE.Color(settings.color);
+let autoPilotButton;
+let centerLockButton;
 
 function showError(error) {
   errorMessage.textContent = error instanceof Error ? error.message : String(error);
@@ -54,7 +60,8 @@ function updateStats(stats, timestamp) {
   document.querySelector('#sampleValue').textContent = `${stats.sample} / ${stats.targetSamples}`;
   const precision = controller.distance < 2.5e-4 && Math.abs(settings.power - 8) >= 0.0005 ? 'FP32 limit' : stats.precision;
   document.querySelector('#precisionValue').textContent = precision;
-  document.querySelector('#qualityBadge').textContent = `${stats.width}×${stats.height} · ${precision}`;
+  const qualityMode = settings.highQuality ? 'HQ · ' : '';
+  document.querySelector('#qualityBadge').textContent = `${stats.width}×${stats.height} · ${qualityMode}${precision}`;
 }
 
 function frame(timestamp) {
@@ -63,11 +70,6 @@ function frame(timestamp) {
     const deltaSeconds = Math.min((timestamp - lastTimestamp) / 1000, 0.1);
     lastTimestamp = timestamp;
     const moving = controller.update(deltaSeconds);
-    if (colorDrift) {
-      const hue = (timestamp * 0.000025) % 1;
-      animatedColor.setHSL(hue, 0.66, 0.68);
-      settings.color = `#${animatedColor.getHexString()}`;
-    }
     if (moving || colorDrift) renderer.invalidate(true);
     const stats = renderer.render(controller, colorDrift ? timestamp / 1000 : 0);
     updateStats(stats, timestamp);
@@ -93,8 +95,26 @@ function setPressed(button, value) {
   button.setAttribute('aria-pressed', String(value));
 }
 
+function syncCameraUi() {
+  if (autoPilotButton) setPressed(autoPilotButton, controller.autoPilot);
+  if (centerLockButton) setPressed(centerLockButton, controller.centerLocked);
+}
+
 function bindUi() {
-  bindRange('powerSlider', 'powerValue', 'power', (value) => value.toFixed(2));
+  const powerSlider = document.querySelector('#powerSlider');
+  const powerNumber = document.querySelector('#powerNumber');
+  const applyPower = (value, interactive) => {
+    const power = THREE.MathUtils.clamp(Number(value), 2, 16);
+    if (!Number.isFinite(power)) return;
+    settings.power = power;
+    powerSlider.value = power;
+    powerNumber.value = power.toFixed(3);
+    invalidate(interactive);
+  };
+  powerSlider.addEventListener('input', () => applyPower(powerSlider.value, true));
+  powerSlider.addEventListener('change', () => applyPower(powerSlider.value, false));
+  powerNumber.addEventListener('input', () => applyPower(powerNumber.value, true));
+  powerNumber.addEventListener('change', () => applyPower(powerNumber.value, false));
   bindRange('detailSlider', 'detailValue', 'orbitIterations', String, (value) => Number.parseInt(value, 10));
   bindRange('distortionSlider', 'distortionValue', 'distortion', (value) => value.toFixed(2));
   bindRange('contrastSlider', 'contrastValue', 'contrast', (value) => value.toFixed(2));
@@ -102,6 +122,8 @@ function bindUi() {
   bindRange('stepsSlider', 'stepsValue', 'maxSteps', String, (value) => Number.parseInt(value, 10));
   bindRange('samplesSlider', 'samplesValue', 'idleSamples', String, (value) => Number.parseInt(value, 10));
   bindRange('resolutionSlider', 'resolutionValue', 'renderScale', (value) => `${Math.round(value * 100)}%`, (value) => Number(value) / 100);
+  bindRange('aaSlider', 'aaValue', 'exportAA', (value) => `${value}×${value}`, (value) => Number.parseInt(value, 10));
+  bindRange('exportScaleSlider', 'exportScaleValue', 'exportScale', (value) => `${value}×`, (value) => Number.parseInt(value, 10));
 
   const digitsSlider = document.querySelector('#digitsSlider');
   const digitsValue = document.querySelector('#digitsValue');
@@ -147,11 +169,14 @@ function bindUi() {
     }
   });
 
-  document.querySelector('#colorPicker').addEventListener('input', (event) => {
-    settings.color = event.target.value;
-    invalidate(true);
-  });
-  document.querySelector('#colorPicker').addEventListener('change', () => invalidate(false));
+  for (const [id, key] of [['colorAPicker', 'colorA'], ['colorBPicker', 'colorB']]) {
+    const picker = document.querySelector(`#${id}`);
+    picker.addEventListener('input', () => {
+      settings[key] = picker.value;
+      invalidate(true);
+    });
+    picker.addEventListener('change', () => invalidate(false));
+  }
 
   const adaptiveToggle = document.querySelector('#adaptiveToggle');
   adaptiveToggle.addEventListener('change', () => {
@@ -159,18 +184,22 @@ function bindUi() {
     invalidate(false);
   });
 
-  const autoPilotButton = document.querySelector('#autoPilotBtn');
+  autoPilotButton = document.querySelector('#autoPilotBtn');
   autoPilotButton.addEventListener('click', () => {
     controller.setAutoPilot(!controller.autoPilot);
-    setPressed(autoPilotButton, controller.autoPilot);
     invalidate(controller.autoPilot);
+  });
+
+  centerLockButton = document.querySelector('#centerLockBtn');
+  centerLockButton.addEventListener('click', () => {
+    controller.setCenterLocked(!controller.centerLocked);
   });
 
   const colorAnimationButton = document.querySelector('#colorAnimBtn');
   colorAnimationButton.addEventListener('click', () => {
     colorDrift = !colorDrift;
+    settings.colorAnimation = colorDrift;
     setPressed(colorAnimationButton, colorDrift);
-    if (!colorDrift) settings.color = document.querySelector('#colorPicker').value;
     invalidate(colorDrift);
   });
 
@@ -181,6 +210,13 @@ function bindUi() {
     invalidate(false);
   });
 
+  const highQualityButton = document.querySelector('#highQualityBtn');
+  highQualityButton.addEventListener('click', () => {
+    settings.highQuality = !settings.highQuality;
+    setPressed(highQualityButton, settings.highQuality);
+    invalidate(false);
+  });
+
   document.querySelector('#resetBtn').addEventListener('click', () => controller.reset());
   document.querySelector('#diveBtn').addEventListener('click', () => controller.dive());
   document.querySelector('#randomizeBtn').addEventListener('click', () => {
@@ -188,34 +224,67 @@ function bindUi() {
     settings.power = powers[Math.floor(Math.random() * powers.length)];
     settings.distortion = THREE.MathUtils.randFloat(0.82, 1.18);
     settings.lightAngle = Math.random() * Math.PI * 2;
-    const color = new THREE.Color().setHSL(Math.random(), 0.62, 0.68);
-    settings.color = `#${color.getHexString()}`;
+    const hue = Math.random();
+    const colorA = new THREE.Color().setHSL(hue, 0.66, 0.58);
+    const colorB = new THREE.Color().setHSL((hue + THREE.MathUtils.randFloat(0.14, 0.32)) % 1, 0.48, 0.78);
+    settings.colorA = `#${colorA.getHexString()}`;
+    settings.colorB = `#${colorB.getHexString()}`;
     document.querySelector('#powerSlider').value = settings.power;
-    document.querySelector('#powerValue').textContent = settings.power.toFixed(2);
+    document.querySelector('#powerNumber').value = settings.power.toFixed(3);
     document.querySelector('#distortionSlider').value = settings.distortion;
     document.querySelector('#distortionValue').textContent = settings.distortion.toFixed(2);
     document.querySelector('#lightSlider').value = settings.lightAngle;
     document.querySelector('#lightValue').textContent = settings.lightAngle.toFixed(2);
-    document.querySelector('#colorPicker').value = settings.color;
+    document.querySelector('#colorAPicker').value = settings.colorA;
+    document.querySelector('#colorBPicker').value = settings.colorB;
     invalidate(false);
   });
 
-  document.querySelector('#screenshotBtn').addEventListener('click', () => {
-    renderer.saveScreenshot(`deep-fractal-${Date.now()}.png`);
+  const screenshotButton = document.querySelector('#screenshotBtn');
+  const captureStatus = document.querySelector('#captureStatus');
+  screenshotButton.addEventListener('click', async () => {
+    screenshotButton.disabled = true;
+    captureStatus.dataset.state = 'working';
+    captureStatus.textContent = 'Preparing high-resolution render...';
+    try {
+      const result = await renderer.saveHighResScreenshot(`deep-fractal-${Date.now()}.png`, controller, {
+        scale: settings.exportScale,
+        aaQuality: settings.exportAA,
+        onProgress: ({ completed, total, width, height }) => {
+          captureStatus.textContent = `Rendering ${width}×${height} · sample ${completed}/${total}`;
+        },
+      });
+      captureStatus.dataset.state = 'success';
+      captureStatus.textContent = `Saved ${result.width}×${result.height} PNG · ${result.samples} samples`;
+    } catch (error) {
+      captureStatus.dataset.state = 'error';
+      captureStatus.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      screenshotButton.disabled = false;
+      invalidate(false);
+    }
   });
 
   const controlUi = document.querySelector('#controlUi');
   const toggleUi = () => controlUi.classList.toggle('is-hidden');
   document.querySelector('#toggleUiBtn').addEventListener('click', toggleUi);
   window.addEventListener('keydown', (event) => {
+    if (event.target instanceof HTMLInputElement) return;
     if (event.key.toLowerCase() === 'h') toggleUi();
     if (event.key.toLowerCase() === 'r') controller.reset();
+    if (event.key.toLowerCase() === 's') screenshotButton.click();
+    if (event.key.toLowerCase() === 'x') xrayButton.click();
+    if (event.code === 'Space') {
+      event.preventDefault();
+      document.querySelector('#randomizeBtn').click();
+    }
   });
+  syncCameraUi();
 }
 
 try {
   renderer = new FractalRenderer(canvas, settings);
-  controller = new CameraController(canvas, invalidate, () => settings);
+  controller = new CameraController(canvas, invalidate, () => settings, syncCameraUi);
   referenceClient = new ReferenceOrbitClient();
   bindUi();
   window.addEventListener('resize', () => {
@@ -226,7 +295,10 @@ try {
     event.preventDefault();
     showError(new Error('The graphics context was lost. Reload the page to restore the renderer.'));
   });
-  window.addEventListener('beforeunload', () => referenceClient.dispose(), { once: true });
+  window.addEventListener('beforeunload', () => {
+    referenceClient.dispose();
+    renderer.dispose();
+  }, { once: true });
   scheduleFrame();
 } catch (error) {
   showError(error);

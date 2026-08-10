@@ -38,6 +38,8 @@ export const fractalFragmentShader = /* glsl */ `
   uniform int uOrbitIterations;
   uniform int uDeepMode;
   uniform int uXray;
+  uniform int uHighQuality;
+  uniform int uColorAnimation;
   uniform float uTime;
   uniform float uPower;
   uniform float uDistortion;
@@ -51,12 +53,14 @@ export const fractalFragmentShader = /* glsl */ `
   uniform vec3 uCameraForward;
   uniform vec3 uCameraRight;
   uniform vec3 uCameraUp;
-  uniform vec3 uBaseColor;
+  uniform vec3 uColorA;
+  uniform vec3 uColorB;
 
   out vec4 outColor;
 
-  const int MAX_RAY_STEPS = 320;
+  const int MAX_RAY_STEPS = 512;
   const int MAX_ORBIT_STEPS = 24;
+  const int MAX_XRAY_STEPS = 160;
   const float BAILOUT = 4.0;
 
   vec2 complexSquare(vec2 value) {
@@ -279,6 +283,17 @@ export const fractalFragmentShader = /* glsl */ `
     return base + glow * vec3(0.08, 0.12, 0.2);
   }
 
+  vec3 palette(float orbitTrap) {
+    float gradientPosition = smoothstep(0.04, 0.78, orbitTrap * max(uContrast, 0.05));
+    vec3 gradient = mix(uColorA, uColorB, gradientPosition);
+    if (uColorAnimation == 1) {
+      float phase = uTime * 0.1 + orbitTrap * 0.5;
+      vec3 rainbow = 0.5 + 0.5 * cos(6.2831853 * (vec3(0.0, 0.33, 0.67) + phase));
+      gradient = mix(gradient, rainbow, 0.7);
+    }
+    return gradient;
+  }
+
   vec3 surfaceColor(vec3 normal, vec3 rayDirection, float orbitTrap, float travel) {
     vec3 lightDirection = normalize(vec3(cos(uLightAngle), 0.55, sin(uLightAngle)));
     float diffuse = max(dot(normal, lightDirection), 0.0);
@@ -286,13 +301,42 @@ export const fractalFragmentShader = /* glsl */ `
     float rim = pow(1.0 - max(dot(normal, -rayDirection), 0.0), 3.0);
     vec3 halfDirection = normalize(lightDirection - rayDirection);
     float specular = pow(max(dot(normal, halfDirection), 0.0), 52.0);
-    float orbit = exp(-orbitTrap * (5.0 + uContrast * 6.0));
-    vec3 secondary = uBaseColor.bgr * vec3(0.72, 0.92, 1.18);
-    vec3 albedo = mix(uBaseColor * 0.34, uBaseColor, halfLambert);
-    albedo = mix(albedo, secondary, clamp(orbit * uContrast, 0.0, 0.75));
+    vec3 gradient = palette(orbitTrap);
+    vec3 albedo = mix(gradient * 0.34, gradient, halfLambert);
     float distanceFog = 1.0 - exp(-travel * 0.065);
-    vec3 lit = albedo * (0.16 + 0.92 * diffuse) + rim * uBaseColor * 0.42 + specular * vec3(1.2);
+    vec3 lit = albedo * (0.16 + 0.92 * diffuse) + rim * gradient * 0.42 + specular * vec3(1.2);
     return mix(lit, background(rayDirection), distanceFog * 0.24);
+  }
+
+  vec3 xrayVolume(vec3 cameraFloat, vec3 rayDirection) {
+    float startTravel = 0.0;
+    vec2 bounds = sphereBounds(cameraFloat, rayDirection, 1.65);
+    if (bounds.x < 0.0) return background(rayDirection) * 0.12;
+    startTravel = bounds.x;
+    float endTravel = bounds.y;
+
+    int volumeSteps = min(uMaxSteps, MAX_XRAY_STEPS);
+    float stepLength = max((endTravel - startTravel) / float(max(volumeSteps, 1)), uPixelWorld * 1.5);
+    float travel = startTravel;
+    float opacity = 0.0;
+    vec3 glow = vec3(0.0);
+    for (int step = 0; step < MAX_XRAY_STEPS; step++) {
+      if (step >= volumeSteps || travel > endTravel || opacity > 0.985) break;
+      float orbitTrap;
+      float distanceEstimate = mapFloat(cameraFloat + rayDirection * travel, orbitTrap);
+      if (!isnan(distanceEstimate) && !isinf(distanceEstimate)) {
+        float densityRadius = max(stepLength * 2.8, uPixelWorld * 3.0);
+        float normalizedDistance = abs(distanceEstimate) / densityRadius;
+        float surfaceDensity = exp(-normalizedDistance * normalizedDistance * 2.5);
+        float coreGlow = exp(-orbitTrap * (4.0 + uContrast * 3.0));
+        float absorption = clamp(surfaceDensity * (0.004 + coreGlow * 0.04), 0.0, 0.06);
+        vec3 sampleColor = palette(orbitTrap);
+        glow += (1.0 - opacity) * sampleColor * absorption * (0.7 + coreGlow * 2.0);
+        opacity += (1.0 - opacity) * absorption;
+      }
+      travel += stepLength;
+    }
+    return background(rayDirection) * (0.08 + 0.12 * (1.0 - opacity)) + glow;
   }
 
   void main() {
@@ -307,6 +351,16 @@ export const fractalFragmentShader = /* glsl */ `
       DoubleFloat(uCameraPositionHigh.y, uCameraPositionLow.y),
       DoubleFloat(uCameraPositionHigh.z, uCameraPositionLow.z)
     );
+
+    if (uXray == 1) {
+      vec3 color = xrayVolume(cameraFloat, rayDirection);
+      if (uSampleIndex > 0) {
+        vec3 previous = texelFetch(uPrevious, ivec2(gl_FragCoord.xy), 0).rgb;
+        color = mix(previous, color, 1.0 / float(uSampleIndex + 1));
+      }
+      outColor = vec4(color, 1.0);
+      return;
+    }
 
     float travel = 0.0;
     float travelLimit = max(5.0, uCameraDistance * 5.0);
@@ -327,7 +381,11 @@ export const fractalFragmentShader = /* glsl */ `
     float orbitTrap = 10.0;
     float bestDistance = 1e20;
     float bestTravel = travel;
-    float hitEpsilon = max(uPixelWorld * (uDeepMode == 1 ? 2.2 : 0.38), uDeepMode == 1 ? 3e-13 : 1.6e-7);
+    float qualityScale = uHighQuality == 1 ? 0.52 : 1.0;
+    float hitEpsilon = max(
+      uPixelWorld * (uDeepMode == 1 ? 2.2 : 0.38) * qualityScale,
+      uDeepMode == 1 ? 1.5e-13 : 8e-8
+    );
 
     for (int step = 0; step < MAX_RAY_STEPS; step++) {
       if (step >= uMaxSteps || travel > travelLimit) break;
@@ -364,18 +422,17 @@ export const fractalFragmentShader = /* glsl */ `
       float normalEpsilon = max(hitEpsilon * 1.8, uPixelWorld * 0.72);
       vec3 normal;
       if (uDeepMode == 1) {
-        normal = normalDeep(dfRayPoint(cameraDeep, rayDirection, travel), normalEpsilon);
+        DoubleVector3 hitPoint = dfRayPoint(cameraDeep, rayDirection, travel);
+        normal = normalDeep(hitPoint, normalEpsilon);
       } else {
-        normal = normalFloat(cameraFloat + rayDirection * travel, normalEpsilon);
+        vec3 hitPoint = cameraFloat + rayDirection * travel;
+        normal = normalFloat(hitPoint, normalEpsilon);
       }
       vec3 shaded = surfaceColor(normal, rayDirection, orbitTrap, travel);
       color = mix(color, shaded, max(hitConfidence, 0.22));
     } else if (uDeepMode == 1 && bestDistance < uPixelWorld * 12.0) {
       float nearSurface = exp(-bestDistance / max(uPixelWorld * 5.0, 1e-14));
-      color += nearSurface * uBaseColor * 0.18;
-    } else if (uXray == 1 && bestDistance < 0.08) {
-      float trace = exp(-bestDistance * 90.0);
-      color += trace * uBaseColor * (0.12 + 0.28 * uContrast);
+      color += nearSurface * mix(uColorA, uColorB, 0.5) * 0.18;
     }
 
     if (uSampleIndex > 0) {
