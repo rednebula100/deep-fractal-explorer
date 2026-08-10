@@ -31,6 +31,9 @@ export const fractalFragmentShader = /* glsl */ `
   precision highp int;
 
   uniform sampler2D uPrevious;
+  uniform sampler2D uReferencePositionsHigh;
+  uniform sampler2D uReferencePositionsLow;
+  uniform sampler2D uReferenceJacobians;
   uniform vec2 uResolution;
   uniform vec2 uJitter;
   uniform int uSampleIndex;
@@ -40,6 +43,8 @@ export const fractalFragmentShader = /* glsl */ `
   uniform int uXray;
   uniform int uHighQuality;
   uniform int uColorAnimation;
+  uniform int uPerturbationEnabled;
+  uniform int uReferenceSteps;
   uniform float uTime;
   uniform float uPower;
   uniform float uDistortion;
@@ -53,6 +58,8 @@ export const fractalFragmentShader = /* glsl */ `
   uniform vec3 uCameraForward;
   uniform vec3 uCameraRight;
   uniform vec3 uCameraUp;
+  uniform vec3 uReferenceCenterHigh;
+  uniform vec3 uReferenceCenterLow;
   uniform vec3 uColorA;
   uniform vec3 uColorB;
 
@@ -240,6 +247,80 @@ export const fractalFragmentShader = /* glsl */ `
     return 0.5 * log(max(radiusFloat, 1e-18)) * radiusFloat / max(derivative, 1e-18) / max(uDistortion, 1.0 / uDistortion);
   }
 
+  DoubleVector3 referencePosition(int step) {
+    vec3 high = texelFetch(uReferencePositionsHigh, ivec2(step, 0), 0).xyz;
+    vec3 low = texelFetch(uReferencePositionsLow, ivec2(step, 0), 0).xyz;
+    return DoubleVector3(
+      DoubleFloat(high.x, low.x),
+      DoubleFloat(high.y, low.y),
+      DoubleFloat(high.z, low.z)
+    );
+  }
+
+  vec3 applyReferenceJacobian(int step, vec3 delta) {
+    int rowOffset = step * 3;
+    vec3 row0 = texelFetch(uReferenceJacobians, ivec2(rowOffset, 0), 0).xyz;
+    vec3 row1 = texelFetch(uReferenceJacobians, ivec2(rowOffset + 1, 0), 0).xyz;
+    vec3 row2 = texelFetch(uReferenceJacobians, ivec2(rowOffset + 2, 0), 0).xyz;
+    return vec3(dot(row0, delta), dot(row1, delta), dot(row2, delta));
+  }
+
+  vec3 referenceDelta(DoubleVector3 point) {
+    DoubleVector3 referenceCenter = DoubleVector3(
+      DoubleFloat(uReferenceCenterHigh.x, uReferenceCenterLow.x),
+      DoubleFloat(uReferenceCenterHigh.y, uReferenceCenterLow.y),
+      DoubleFloat(uReferenceCenterHigh.z, uReferenceCenterLow.z)
+    );
+    return vec3(
+      dfValue(dfSubtract(point.x, referenceCenter.x)),
+      dfValue(dfSubtract(point.y, referenceCenter.y)),
+      dfValue(dfSubtract(point.z, referenceCenter.z))
+    );
+  }
+
+  float mapPerturbed(vec3 deltaC, out float orbitTrap, out bool valid) {
+    vec3 delta = deltaC;
+    float derivative = 1.0;
+    float radius = 1e-18;
+    orbitTrap = 10.0;
+    valid = true;
+
+    for (int step = 0; step < MAX_ORBIT_STEPS; step++) {
+      if (step > uReferenceSteps || step >= uOrbitIterations) break;
+      DoubleVector3 reference = referencePosition(step);
+      DoubleVector3 z = dfAddVector(reference, DoubleVector3(df(delta.x), df(delta.y), df(delta.z)));
+      radius = max(dfValue(dfSqrt(dfDot(z))), 1e-18);
+      vec3 zFloat = vec3(dfValue(z.x), dfValue(z.y), dfValue(z.z));
+      vec3 referenceFloat = vec3(dfValue(reference.x), dfValue(reference.y), dfValue(reference.z));
+      orbitTrap = min(orbitTrap, abs(length(zFloat.xy) - 0.55) + 0.18 * abs(zFloat.z));
+      float relativeDelta = length(delta) / max(length(referenceFloat), 1e-12);
+      if (relativeDelta > 0.0015 || isnan(relativeDelta) || isinf(relativeDelta)) {
+        valid = false;
+        break;
+      }
+      if (radius > BAILOUT || step >= uReferenceSteps) break;
+      derivative = pow(radius, 7.0) * 8.0 * derivative + 1.0;
+      delta = applyReferenceJacobian(step, delta) + deltaC;
+    }
+
+    float estimate = 0.5 * log(max(radius, 1e-18)) * radius / max(derivative, 1e-18);
+    if (isnan(estimate) || isinf(estimate)) valid = false;
+    return estimate;
+  }
+
+  float mapDeepStable(DoubleVector3 point, out float orbitTrap) {
+    if (uPerturbationEnabled == 1 && uReferenceSteps > 0) {
+      vec3 deltaC = referenceDelta(point);
+      float patchRadius = min(0.001, max(uCameraDistance * 1.25, uPixelWorld * 48.0));
+      if (length(deltaC) <= patchRadius) {
+        bool valid;
+        float estimate = mapPerturbed(deltaC, orbitTrap, valid);
+        if (valid) return estimate;
+      }
+    }
+    return mapDeep(point, orbitTrap);
+  }
+
   vec2 sphereBounds(vec3 origin, vec3 direction, float radius) {
     float projection = dot(origin, direction);
     float discriminant = projection * projection - dot(origin, origin) + radius * radius;
@@ -392,7 +473,7 @@ export const fractalFragmentShader = /* glsl */ `
       float currentTrap;
       float distanceEstimate;
       if (uDeepMode == 1) {
-        distanceEstimate = mapDeep(dfRayPoint(cameraDeep, rayDirection, travel), currentTrap);
+        distanceEstimate = mapDeepStable(dfRayPoint(cameraDeep, rayDirection, travel), currentTrap);
       } else {
         distanceEstimate = mapFloat(cameraFloat + rayDirection * travel, currentTrap);
       }

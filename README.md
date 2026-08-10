@@ -33,9 +33,9 @@ A real-time Mandelbulb explorer built for calm, continuous dives instead of nois
 | --- | --- | --- | --- |
 | FP32 | Normal navigation | Fast general-power Mandelbulb | World-space float precision |
 | DF48 | Power 8, distance `< 2.5e-4` | High/low coordinate arithmetic and stable local rays | Practical deep exploration, not arbitrary precision |
-| Perturbation | Planned | BigFloat reference orbit plus GPU delta orbits | Required for hundreds or thousands of digits |
+| P-DF48 | Power 8, distortion 1, deep reference available | BigFloat CPU reference plus first-order GPU Jacobian deltas | Experimental float delta path; not yet hundreds of digits |
 
-The DF48 renderer removes the immediate precision wall and is suitable for the current interactive experience. It does **not** claim hundreds-of-digits zoom. That requires a CPU/WASM arbitrary-precision reference orbit, a derived 3D perturbation recurrence, glitch detection, reference rebasing, and progressive tile scheduling. See [the deep-zoom design note](docs/DEEP_ZOOM.md).
+The renderer now includes the first P-DF48 bridge: deep dives automatically rebuild a Decimal reference orbit, upload split positions and Jacobians, propagate local GPU deltas, and reject invalid deltas back to DF48. It does **not** claim hundreds-of-digits zoom yet. Exponent-scaled deltas, exact decimal camera anchors, multi-reference tiles, and tiled progressive export remain required. See [the deep-zoom design note](docs/DEEP_ZOOM.md).
 
 ## Run locally
 

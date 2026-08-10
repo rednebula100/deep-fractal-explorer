@@ -71,6 +71,10 @@ The first experimental foundation is now implemented behind the Precision Lab pa
 - Orbit positions, radii, and Jacobians return as transferable `Float64Array` buffers, so the browser does not clone large orbit payloads.
 - A CPU oracle compares the Jacobian recurrence with a directly evaluated nearby high-precision orbit.
 - Singular references on the polar axis are marked instead of silently treated as valid perturbation references.
+- Reference positions are split into high/low GPU textures and Jacobians are packed as three row texels per step.
+- Below the DF48 trigger, the shader can propagate first-order deltas for Power 8 at distortion 1.0.
+- A relative-delta validity gate rejects a reference before the linear approximation diverges and falls back per sample to the DF48 evaluator.
+- Deep `Dive ×10` actions automatically replace the reference around the new center; rapid dives cancel superseded Worker jobs.
 
 The linearized delta recurrence for the three-dimensional map `P` is:
 
@@ -79,7 +83,9 @@ Z[n + 1] = P(Z[n]) + C
 deltaZ[n + 1] = J_P(Z[n]) * deltaZ[n] + deltaC + O(|deltaZ[n]|^2)
 ```
 
-Unlike the quadratic 2D Mandelbrot recurrence, the omitted nonlinear term is not currently available as a compact exact formula for the spherical Power-8 Mandelbulb. The next GPU prototype must therefore track a validity/error metric and request a new reference before the quadratic remainder becomes visually significant.
+Unlike the quadratic 2D Mandelbrot recurrence, the omitted nonlinear term is not currently available as a compact exact formula for the spherical Power-8 Mandelbulb. The GPU path therefore tracks a validity metric and falls back before the quadratic remainder becomes visually significant.
+
+The first GPU prototype now exercises that recurrence, but it is still a `P-DF48` bridge rather than arbitrary-depth rendering: GPU deltas and Jacobians are float-based, the current camera anchor originates from a binary64 surface hit, and automatic rebasing keeps only one local reference. The next gate is an exponent-scaled delta representation plus multi-reference tiles.
 
 ## Research sources
 
