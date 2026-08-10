@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import './styles.css';
 import { CameraController } from './engine/CameraController.js';
+import { ReferenceOrbitClient } from './precision/ReferenceOrbitClient.js';
 import { FractalRenderer } from './renderer/FractalRenderer.js';
 
 const settings = {
@@ -22,6 +23,8 @@ const errorPanel = document.querySelector('#errorPanel');
 const errorMessage = document.querySelector('#errorMessage');
 let renderer;
 let controller;
+let referenceClient;
+let latestReference;
 let animationFrame = 0;
 let lastTimestamp = performance.now();
 let colorDrift = false;
@@ -100,6 +103,50 @@ function bindUi() {
   bindRange('samplesSlider', 'samplesValue', 'idleSamples', String, (value) => Number.parseInt(value, 10));
   bindRange('resolutionSlider', 'resolutionValue', 'renderScale', (value) => `${Math.round(value * 100)}%`, (value) => Number(value) / 100);
 
+  const digitsSlider = document.querySelector('#digitsSlider');
+  const digitsValue = document.querySelector('#digitsValue');
+  digitsSlider.addEventListener('input', () => {
+    digitsValue.textContent = digitsSlider.value;
+  });
+
+  const referenceButton = document.querySelector('#referenceBtn');
+  const referenceStatus = document.querySelector('#referenceStatus');
+  referenceButton.addEventListener('click', async () => {
+    if (Math.abs(settings.power - 8) >= 0.0005) {
+      referenceStatus.dataset.state = 'error';
+      referenceStatus.textContent = 'Power 8 is required for the reference prototype.';
+      return;
+    }
+    const precisionDigits = Number.parseInt(digitsSlider.value, 10);
+    const referencePoint = controller.getReferencePoint();
+    referenceButton.disabled = true;
+    referenceStatus.dataset.state = 'working';
+    referenceStatus.textContent = `Computing ${precisionDigits}-digit orbit off the render thread...`;
+    try {
+      latestReference = await referenceClient.compute({
+        center: {
+          x: referencePoint.x.toPrecision(17),
+          y: referencePoint.y.toPrecision(17),
+          z: referencePoint.z.toPrecision(17),
+        },
+        precisionDigits,
+        iterations: settings.orbitIterations,
+        includeExact: false,
+        includeJacobians: true,
+      });
+      const singularNote = latestReference.singularSteps ? ` · ${latestReference.singularSteps} singular` : '';
+      referenceStatus.dataset.state = latestReference.singularSteps ? 'error' : 'success';
+      referenceStatus.textContent = `${precisionDigits} digits · ${latestReference.steps} Jacobians · ${latestReference.durationMs.toFixed(1)} ms${singularNote}`;
+    } catch (error) {
+      if (error?.name !== 'AbortError') {
+        referenceStatus.dataset.state = 'error';
+        referenceStatus.textContent = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      referenceButton.disabled = false;
+    }
+  });
+
   document.querySelector('#colorPicker').addEventListener('input', (event) => {
     settings.color = event.target.value;
     invalidate(true);
@@ -169,6 +216,7 @@ function bindUi() {
 try {
   renderer = new FractalRenderer(canvas, settings);
   controller = new CameraController(canvas, invalidate, () => settings);
+  referenceClient = new ReferenceOrbitClient();
   bindUi();
   window.addEventListener('resize', () => {
     renderer.resize();
@@ -178,6 +226,7 @@ try {
     event.preventDefault();
     showError(new Error('The graphics context was lost. Reload the page to restore the renderer.'));
   });
+  window.addEventListener('beforeunload', () => referenceClient.dispose(), { once: true });
   scheduleFrame();
 } catch (error) {
   showError(error);

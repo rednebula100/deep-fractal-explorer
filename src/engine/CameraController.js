@@ -193,6 +193,10 @@ export class CameraController {
     this.onChange(false);
   }
 
+  getReferencePoint() {
+    return this.#findFocusPoint(0, 0) ?? this.target.clone();
+  }
+
   dive(factor = 0.1) {
     const hit = this.#findFocusPoint(0, 0);
     if (!hit) return false;
