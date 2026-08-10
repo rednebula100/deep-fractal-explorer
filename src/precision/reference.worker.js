@@ -15,6 +15,15 @@ function offsetCenter(center, direction, scale, factor, precisionDigits) {
   };
 }
 
+function localOffsetFromOrigin(center, origin, scale, precisionDigits) {
+  if (!origin || !scale) return [0, 0, 0];
+  const DecimalType = createDecimalType(precisionDigits);
+  const divisor = new DecimalType(scale);
+  return ['x', 'y', 'z'].map((axis) => (
+    new DecimalType(center[axis]).minus(origin[axis]).dividedBy(divisor).toNumber()
+  ));
+}
+
 self.addEventListener('message', (event) => {
   const { requestId, type, options } = event.data;
   if (type !== 'compute-reference') return;
@@ -58,6 +67,12 @@ self.addEventListener('message', (event) => {
       if (!result.escaped) break;
     }
     if (refinement) result.refinement = { ...refinement, interiorBias: appliedBias };
+    result.localOffset = localOffsetFromOrigin(
+      result.center,
+      options.localOrigin,
+      options.refineSurface?.scale,
+      options.precisionDigits,
+    );
     const durationMs = performance.now() - started;
     self.postMessage(
       { type: 'reference-complete', requestId, result: { ...result, durationMs } },

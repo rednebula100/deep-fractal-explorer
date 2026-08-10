@@ -29,7 +29,9 @@ const errorMessage = document.querySelector('#errorMessage');
 let renderer;
 let controller;
 let referenceClient;
+let referenceTileClient;
 let latestReference;
+let referencePool = [];
 let animationFrame = 0;
 let lastTimestamp = performance.now();
 let colorDrift = false;
@@ -37,7 +39,15 @@ let lastStatsUpdate = 0;
 let autoPilotButton;
 let centerLockButton;
 let referenceBuildId = 0;
+let referenceTileBuildId = 0;
 let lastReferenceDepthDigits = 0;
+
+const REFERENCE_TILE_OFFSETS = Object.freeze([
+  [-1.15, -0.65],
+  [1.15, -0.65],
+  [-1.15, 0.65],
+  [1.15, 0.65],
+]);
 
 function showError(error) {
   errorMessage.textContent = error instanceof Error ? error.message : String(error);
@@ -76,6 +86,13 @@ function frame(timestamp) {
     if (moving || colorDrift) renderer.invalidate(true);
     const stats = renderer.render(controller, colorDrift ? timestamp / 1000 : 0);
     updateStats(stats, timestamp);
+    if (controller.deepZoomActive && !controller.interacting) {
+      const depthDigits = Math.floor(controller.getDepthDigits());
+      const referenceButton = document.querySelector('#referenceBtn');
+      if (Math.abs(depthDigits - lastReferenceDepthDigits) >= 2 && !referenceButton.disabled) {
+        void buildReference({ automatic: true });
+      }
+    }
     if (renderer.hasWork() || controller.autoPilot || colorDrift) scheduleFrame();
   } catch (error) {
     showError(error);
@@ -103,6 +120,58 @@ function syncCameraUi() {
   if (centerLockButton) setPressed(centerLockButton, controller.centerLocked);
 }
 
+async function buildSecondaryReferences({
+  buildId,
+  precisionDigits,
+  referenceIterations,
+  depthDigits,
+}) {
+  const tileBuildId = ++referenceTileBuildId;
+  const referenceStatus = document.querySelector('#referenceStatus');
+  const localOrigin = controller.getReferenceCenter(precisionDigits);
+  const scale = controller.getScaleDecimal(precisionDigits);
+  const direction = controller.getReferenceDirection();
+  let totalDurationMs = latestReference?.durationMs ?? 0;
+
+  for (const [localX, localY] of REFERENCE_TILE_OFFSETS) {
+    if (buildId !== referenceBuildId || tileBuildId !== referenceTileBuildId) return;
+    const center = controller.getReferenceTileSeed(localX, localY, precisionDigits);
+    try {
+      const reference = await referenceTileClient.compute({
+        center,
+        localOrigin,
+        precisionDigits,
+        iterations: referenceIterations,
+        includeExact: false,
+        includeJacobians: true,
+        jacobianPrecision: 'float64',
+        refineSurface: {
+          direction,
+          scale,
+          iterations: 64,
+          refinementBits: depthDigits < 10 ? 18 : 12,
+          interiorBias: 0.002,
+        },
+      });
+      if (buildId !== referenceBuildId || tileBuildId !== referenceTileBuildId) return;
+      if (!reference.refinement?.bracketed || reference.escaped || reference.singularSteps) continue;
+      referencePool.push(reference);
+      totalDurationMs += reference.durationMs;
+      renderer.setReferenceOrbitSet(referencePool);
+      referenceStatus.dataset.state = 'success';
+      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · ${referenceIterations} Jacobians each · ${totalDurationMs.toFixed(1)} ms total`;
+      invalidate(false);
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      if (buildId === referenceBuildId && tileBuildId === referenceTileBuildId) {
+        referenceStatus.dataset.state = 'success';
+        referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · secondary refinement paused`;
+      }
+      return;
+    }
+  }
+}
+
 async function buildReference({ automatic = false } = {}) {
   const digitsSlider = document.querySelector('#digitsSlider');
   const referenceButton = document.querySelector('#referenceBtn');
@@ -118,6 +187,8 @@ async function buildReference({ automatic = false } = {}) {
   }
 
   const buildId = ++referenceBuildId;
+  referenceTileBuildId += 1;
+  referenceTileClient.cancel('A newer reference set is being built.');
   const requestedDigits = Number.parseInt(digitsSlider.value, 10);
   const depthDigits = Math.ceil(controller.getDepthDigits());
   const precisionDigits = Math.min(2000, Math.max(requestedDigits, depthDigits + 80));
@@ -162,6 +233,9 @@ async function buildReference({ automatic = false } = {}) {
       return;
     }
     latestReference = reference;
+    reference.localOffset = [0, 0, 0];
+    reference.scaleDescriptor = controller.getScaleDescriptor();
+    referencePool = [reference];
     const singularNote = reference.singularSteps ? ` · ${reference.singularSteps} singular` : '';
     const refinementNote = reference.refinement
       ? reference.refinement.bracketed
@@ -170,7 +244,7 @@ async function buildReference({ automatic = false } = {}) {
       : '';
     if (reference.singularSteps) renderer.clearReferenceOrbit();
     else {
-      renderer.setReferenceOrbit(reference);
+      renderer.setReferenceOrbitSet(referencePool);
       if (controller.deepZoomActive || controller.distance < 2.5e-3) {
         controller.activateDeepZoom(reference.center, precisionDigits);
         lastReferenceDepthDigits = Math.floor(controller.getDepthDigits());
@@ -178,7 +252,15 @@ async function buildReference({ automatic = false } = {}) {
     }
     referenceStatus.dataset.state = reference.singularSteps ? 'error' : 'success';
     const gpuState = reference.singularSteps ? 'GPU rejected' : automatic ? 'GPU auto-rebased' : 'GPU reference ready';
-    referenceStatus.textContent = `${precisionDigits} digits · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${singularNote}${refinementNote}`;
+    referenceStatus.textContent = `${precisionDigits} digits · 1/5 references · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${singularNote}${refinementNote}`;
+    if (!reference.singularSteps && (controller.deepZoomActive || controller.distance < 2.5e-3)) {
+      void buildSecondaryReferences({
+        buildId,
+        precisionDigits,
+        referenceIterations,
+        depthDigits,
+      });
+    }
   } catch (error) {
     if (buildId === referenceBuildId && error?.name !== 'AbortError') {
       referenceStatus.dataset.state = 'error';
@@ -352,6 +434,7 @@ try {
   renderer = new FractalRenderer(canvas, settings);
   controller = new CameraController(canvas, invalidate, () => settings, syncCameraUi);
   referenceClient = new ReferenceOrbitClient();
+  referenceTileClient = new ReferenceOrbitClient();
   bindUi();
   window.addEventListener('resize', () => {
     renderer.resize();
@@ -363,6 +446,7 @@ try {
   });
   window.addEventListener('beforeunload', () => {
     referenceClient.dispose();
+    referenceTileClient.dispose();
     renderer.dispose();
   }, { once: true });
   scheduleFrame();

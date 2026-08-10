@@ -96,16 +96,31 @@ The next gate is now implemented as `P-XR`:
 - GPU orbit deltas use the same mantissa/exponent separation. Matrix products and additions align exponents explicitly instead of underflowing to zero.
 - Distance-estimator derivatives also carry a separate exponent, and the shader divides distance by camera scale in log space before ray marching in normalized local units.
 - Eight Jacobian steps are pre-composed as affine blocks. A conservative prefix-norm bound allows a block only while every omitted delta remains far below the reference radius.
-- When a delta becomes large enough to be representable normally, the shader promotes it into a full nonlinear float orbit rather than continuing the first-order recurrence outside its useful region.
+- When a delta becomes large enough to be representable normally, the shader leaves the first-order recurrence and evaluates a nonlinear difference around the reference orbit.
 - CPU tests retain and propagate a `1e-500` delta and agree with a 620-digit Decimal matrix oracle to within `2e-15` relative error.
 
-This removes the old coordinate-range wall, but it does not make the renderer mathematically infinite. The current interactive cap is 320 orbit steps and one reference patch. The renderer rolls back a Dive when boundary locking fails instead of displaying a fake zoom. Multi-reference tiles, a nonlinear remainder bound, and arbitrary-precision pan rebasing remain required before claiming unrestricted correctness at every location.
+This removes the old coordinate-range wall, but it does not make the renderer mathematically infinite. The renderer rolls back a Dive when boundary locking fails instead of displaying a fake zoom.
+
+## P-XR×5 multi-reference milestone
+
+The single-patch accuracy wall is now replaced by a streamed reference pool:
+
+- The center reference becomes usable immediately. Four corner references are refined sequentially in a second worker, so Decimal work does not block the renderer and superseded zooms cancel stale tile jobs.
+- Reference positions, Jacobians, conditioning radii, and affine blocks are packed into independent rows of four GPU textures. A sample selects the closest reference center in normalized local coordinates.
+- Tile offsets retain the scale at which their references were built and are reprojected into the current camera scale every frame; wheel zooms also request a new pool after a two-decimal-digit drift.
+- The linear validity gate now includes distance to both the origin and the Mandelbulb polar axis, where the spherical power map becomes ill-conditioned. Affine blocks use the minimum conditioning radius across every omitted step.
+- A Pauldelbrot-style orbit-collapse test rejects a patch when the perturbed orbit becomes much smaller than its reference orbit.
+- Once a perturbation is too large for the linear Jacobian approximation, the shader evaluates the nonlinear difference `F(Z + delta) - F(Z) + deltaC`. It never reconstructs the exact deep coordinate as one float32 value.
+
+The current interactive cap is still 320 reference steps, and nonlinear continuations have a 192-operation safety budget. The axis-conditioning gate is deliberately conservative but is not yet a formal interval-arithmetic Hessian proof. Atomic arbitrary-precision pan rebasing and feedback-driven placement of references at measured glitch pixels remain the next gates before claiming unrestricted correctness at every location.
 
 ## Research sources
 
 - [Daniel White's original Mandelbulb account and deep-zoom examples](https://www.skytopia.com/project/fractal/mandelbulb.html)
 - [Claude Heiland-Allen, perturbation chapter and reference-orbit method](https://mathr.co.uk/mandelbrot/book-draft-2014-03-13-web.pdf)
 - [Claude Heiland-Allen, deep zoom rescaling, glitch detection, and series practice](https://www.mathr.co.uk/blog/2021-05-14_deep_zoom_theory_and_practice.html)
+- [Claude Heiland-Allen, rebasing and non-conformal BLA construction](https://www.mathr.co.uk/web/deep-zoom.html)
+- [Claude Heiland-Allen, multi-reference perturbation glitch study](https://mathr.co.uk/blog/2014-03-31_perturbation_glitches.html)
 - [Distance Estimation for Hybrid Escape Time Fractals](https://mathr.co.uk/tmp/hybrid-de.pdf)
 - [GLSL ES specification: `highp` is IEEE-754 single precision](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.html)
 - [decimal.js arbitrary-precision API and independent precision contexts](https://mikemcl.github.io/decimal.js/)
