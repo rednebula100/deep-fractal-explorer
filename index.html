@@ -71,6 +71,18 @@
           <input id="resolutionSlider" type="range" min="50" max="125" step="5" value="100" />
         </section>
 
+        <section class="precision-lab">
+          <div class="section-heading">
+            <div><p class="eyebrow">PRECISION LAB</p><h2>Reference orbit</h2></div>
+            <span class="experimental-badge">Experimental</span>
+          </div>
+          <label class="control-row" for="digitsSlider"><span>Decimal digits</span><output id="digitsValue">160</output></label>
+          <input id="digitsSlider" type="range" min="80" max="500" step="20" value="160" />
+          <button id="referenceBtn" class="primary-button" type="button">Build CPU reference</button>
+          <div id="referenceStatus" class="reference-status" role="status">Oracle ready to run</div>
+          <p class="lab-note">Builds a high-precision Power-8 orbit and 3x3 Jacobians. It does not drive pixels yet.</p>
+        </section>
+
         <section class="stats" aria-live="polite">
           <div><span>Camera distance</span><strong id="zoomValue">4.60e+0</strong></div>
           <div><span>Frame</span><strong id="frameValue">--</strong></div>

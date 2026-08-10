@@ -60,3 +60,31 @@ Required research and validation work:
 - Automatic fallback to DF48 when a reference is unavailable or invalid.
 
 Until those gates pass, the application should label DF48 honestly and avoid displaying an arbitrary decimal zoom counter.
+
+## Perturbation foundation status
+
+The first experimental foundation is now implemented behind the Precision Lab panel:
+
+- Decimal coordinate vectors retain offsets down to at least `1e-500` without passing through binary64.
+- A dedicated Web Worker computes Power-8 reference positions and radii at 80–500 decimal digits.
+- Forward-mode automatic differentiation evaluates the full `3x3` Jacobian of the Power-8 map at every reference step.
+- Orbit positions, radii, and Jacobians return as transferable `Float64Array` buffers, so the browser does not clone large orbit payloads.
+- A CPU oracle compares the Jacobian recurrence with a directly evaluated nearby high-precision orbit.
+- Singular references on the polar axis are marked instead of silently treated as valid perturbation references.
+
+The linearized delta recurrence for the three-dimensional map `P` is:
+
+```text
+Z[n + 1] = P(Z[n]) + C
+deltaZ[n + 1] = J_P(Z[n]) * deltaZ[n] + deltaC + O(|deltaZ[n]|^2)
+```
+
+Unlike the quadratic 2D Mandelbrot recurrence, the omitted nonlinear term is not currently available as a compact exact formula for the spherical Power-8 Mandelbulb. The next GPU prototype must therefore track a validity/error metric and request a new reference before the quadratic remainder becomes visually significant.
+
+## Research sources
+
+- [Daniel White's original Mandelbulb account and deep-zoom examples](https://www.skytopia.com/project/fractal/mandelbulb.html)
+- [Claude Heiland-Allen, perturbation chapter and reference-orbit method](https://mathr.co.uk/mandelbrot/book-draft-2014-03-13-web.pdf)
+- [GLSL ES specification: `highp` is IEEE-754 single precision](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.html)
+- [decimal.js arbitrary-precision API and independent precision contexts](https://mikemcl.github.io/decimal.js/)
+- [Web Worker transferable object semantics](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects)

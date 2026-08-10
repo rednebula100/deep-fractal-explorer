@@ -11,6 +11,7 @@
     "check": "npm run test && npm run build"
   },
   "dependencies": {
+    "decimal.js": "^10.6.0",
     "three": "0.184.0"
   },
   "devDependencies": {

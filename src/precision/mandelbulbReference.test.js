@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import { DecimalVector3 } from './DecimalVector3.js';
+import {
+  computeLinearPerturbation,
+  computeReferenceOrbit,
+  createDecimalType,
+  powerEightDecimal,
+  powerEightWithJacobian,
+} from './mandelbulbReference.js';
+
+describe('arbitrary-precision Mandelbulb foundation', () => {
+  it('keeps offsets that binary64 cannot represent', () => {
+    const anchor = new DecimalVector3('1', '0', '0', 260);
+    const moved = anchor.addOffset({ x: '1e-200', y: '-2e-210', z: '3e-220' });
+    expect(moved.subtract(anchor)).toEqual({ x: '1e-200', y: '-2e-210', z: '3e-220' });
+    expect(moved.toNumbers().x).toBe(1);
+  });
+
+  it('computes a deterministic high-precision reference orbit payload', () => {
+    const reference = computeReferenceOrbit({
+      center: { x: '-0.2', y: '0.35', z: '0.1' },
+      precisionDigits: 120,
+      iterations: 12,
+      includeExact: true,
+    });
+    expect(reference.positions).toBeInstanceOf(Float64Array);
+    expect(reference.schemaVersion).toBe(1);
+    expect(reference.jacobianLayout).toBe('row-major-3x3');
+    expect(reference.jacobians.length).toBe(reference.steps * 9);
+    expect(reference.positions.length).toBe((reference.steps + 1) * 3);
+    expect(reference.exactOrbit.length).toBe(reference.positions.length);
+    expect(reference.singularSteps).toBe(0);
+  });
+
+  it('matches the analytic Jacobian against high-precision finite differences', () => {
+    const DecimalType = createDecimalType(140);
+    const point = ['0.23', '-0.31', '0.17'].map((value) => new DecimalType(value));
+    const evaluation = powerEightWithJacobian(point, DecimalType);
+    const step = new DecimalType('1e-50');
+
+    for (let axis = 0; axis < 3; axis += 1) {
+      const shifted = point.map((value) => new DecimalType(value));
+      shifted[axis] = shifted[axis].plus(step);
+      const shiftedValue = powerEightDecimal(shifted, DecimalType);
+      for (let row = 0; row < 3; row += 1) {
+        const finiteDifference = shiftedValue[row].minus(evaluation.value[row]).dividedBy(step);
+        const analytic = evaluation.jacobian[row * 3 + axis];
+        const relativeError = finiteDifference.minus(analytic).abs().dividedBy(analytic.abs().plus('1e-120'));
+        expect(relativeError.lessThan('1e-40')).toBe(true);
+      }
+    }
+  });
+
+  it('propagates a first-order 3D perturbation through reference Jacobians', () => {
+    const reference = computeReferenceOrbit({
+      center: { x: '-0.18', y: '0.42', z: '0.11' },
+      precisionDigits: 100,
+      iterations: 8,
+    });
+    const perturbation = computeLinearPerturbation(reference, { x: 1e-30, y: -2e-30, z: 0.5e-30 });
+    expect(perturbation.deltas.length).toBe((reference.steps + 1) * 3);
+    expect(perturbation.relativeDeltas.length).toBe(reference.steps + 1);
+    expect(Number.isFinite(perturbation.maxRelativeDelta)).toBe(true);
+    expect(perturbation.maxRelativeDelta).toBeGreaterThan(0);
+    expect(perturbation.validThroughStep).toBeGreaterThanOrEqual(0);
+  });
+
+  it('agrees with a direct high-precision nearby orbit to first order', () => {
+    const DecimalType = createDecimalType(120);
+    const center = { x: '-0.18', y: '0.42', z: '0.11' };
+    const delta = { x: '1e-24', y: '-2e-24', z: '5e-25' };
+    const nearbyCenter = {
+      x: new DecimalType(center.x).plus(delta.x).toString(),
+      y: new DecimalType(center.y).plus(delta.y).toString(),
+      z: new DecimalType(center.z).plus(delta.z).toString(),
+    };
+    const reference = computeReferenceOrbit({
+      center,
+      precisionDigits: 120,
+      iterations: 4,
+      includeExact: true,
+    });
+    const direct = computeReferenceOrbit({
+      center: nearbyCenter,
+      precisionDigits: 120,
+      iterations: 4,
+      includeExact: true,
+      includeJacobians: false,
+    });
+    const linear = computeLinearPerturbation(reference, {
+      x: Number(delta.x),
+      y: Number(delta.y),
+      z: Number(delta.z),
+    });
+
+    let maximumRelativeError = new DecimalType(0);
+    for (let index = 0; index < direct.exactOrbit.length; index += 1) {
+      const actualDelta = new DecimalType(direct.exactOrbit[index]).minus(reference.exactOrbit[index]);
+      const predictedDelta = new DecimalType(linear.deltas[index].toExponential(17));
+      const relativeError = actualDelta.minus(predictedDelta).abs()
+        .dividedBy(actualDelta.abs().plus('1e-100'));
+      maximumRelativeError = DecimalType.max(maximumRelativeError, relativeError);
+    }
+    expect(maximumRelativeError.lessThan('2e-14')).toBe(true);
+  });
+});
