@@ -28,8 +28,8 @@
             <div><p class="eyebrow">FORM</p><h2>Fractal</h2></div>
             <button id="randomizeBtn" class="small-button" type="button">Randomize</button>
           </div>
-          <label class="control-row" for="powerSlider"><span>Power</span><output id="powerValue">8.00</output></label>
-          <input id="powerSlider" type="range" min="2" max="16" step="0.01" value="8" />
+          <label class="control-row" for="powerSlider"><span>Power</span><input id="powerNumber" class="number-input" type="number" min="2" max="16" step="0.001" value="8.000" /></label>
+          <input id="powerSlider" type="range" min="2" max="16" step="0.001" value="8" />
           <label class="control-row" for="detailSlider"><span>Orbit detail</span><output id="detailValue">16</output></label>
           <input id="detailSlider" type="range" min="8" max="24" step="1" value="16" />
           <label class="control-row" for="distortionSlider"><span>Distortion</span><output id="distortionValue">1.00</output></label>
@@ -37,8 +37,11 @@
         </section>
 
         <section>
-          <p class="eyebrow">LIGHT</p><h2>Atmosphere</h2>
-          <label class="control-row color-row" for="colorPicker"><span>Base color</span><input id="colorPicker" type="color" value="#78c7ff" /></label>
+          <p class="eyebrow">PALETTE & LIGHT</p><h2>Two-color gradient</h2>
+          <div class="palette-grid">
+            <label class="color-swatch" for="colorAPicker"><span>Color A</span><input id="colorAPicker" type="color" value="#80ccff" /></label>
+            <label class="color-swatch" for="colorBPicker"><span>Color B</span><input id="colorBPicker" type="color" value="#ffffff" /></label>
+          </div>
           <label class="control-row" for="contrastSlider"><span>Orbit contrast</span><output id="contrastValue">0.70</output></label>
           <input id="contrastSlider" type="range" min="0" max="2" step="0.01" value="0.7" />
           <label class="control-row" for="lightSlider"><span>Sun angle</span><output id="lightValue">0.80</output></label>
@@ -53,7 +56,8 @@
             <button id="autoPilotBtn" type="button" aria-pressed="false">Auto-pilot</button>
             <button id="colorAnimBtn" type="button" aria-pressed="false">Color drift</button>
             <button id="xrayBtn" type="button" aria-pressed="false">X-Ray</button>
-            <button id="resetBtn" type="button">Reset view</button>
+            <button id="centerLockBtn" type="button" aria-pressed="false">Center lock</button>
+            <button id="resetBtn" class="wide-button" type="button">Reset view</button>
             <button id="diveBtn" class="dive-button" type="button">Dive ×10</button>
           </div>
         </section>
@@ -63,12 +67,19 @@
             <div><p class="eyebrow">QUALITY</p><h2>Adaptive render</h2></div>
             <label class="switch-label"><input id="adaptiveToggle" type="checkbox" checked /><span>Auto</span></label>
           </div>
-          <label class="control-row" for="stepsSlider"><span>Ray steps</span><output id="stepsValue">180</output></label>
-          <input id="stepsSlider" type="range" min="64" max="320" step="8" value="180" />
+          <button id="highQualityBtn" class="quality-button" type="button" aria-pressed="false">High-Res Preview</button>
+          <label class="control-row" for="stepsSlider"><span>Ray steps</span><output id="stepsValue">200</output></label>
+          <input id="stepsSlider" type="range" min="64" max="512" step="8" value="200" />
           <label class="control-row" for="samplesSlider"><span>Idle samples</span><output id="samplesValue">24</output></label>
           <input id="samplesSlider" type="range" min="1" max="64" step="1" value="24" />
           <label class="control-row" for="resolutionSlider"><span>Render scale</span><output id="resolutionValue">100%</output></label>
           <input id="resolutionSlider" type="range" min="50" max="125" step="5" value="100" />
+          <label class="control-row" for="aaSlider"><span>Export AA</span><output id="aaValue">2×2</output></label>
+          <input id="aaSlider" type="range" min="1" max="4" step="1" value="2" />
+          <label class="control-row" for="exportScaleSlider"><span>Export scale</span><output id="exportScaleValue">2×</output></label>
+          <input id="exportScaleSlider" type="range" min="1" max="3" step="1" value="2" />
+          <button id="screenshotBtn" class="primary-button capture-button" type="button">Render &amp; Save High-Res PNG</button>
+          <div id="captureStatus" class="reference-status" role="status">Ready for high-resolution export</div>
         </section>
 
         <section class="precision-lab">
@@ -84,16 +95,15 @@
         </section>
 
         <section class="stats" aria-live="polite">
-          <div><span>Camera distance</span><strong id="zoomValue">4.60e+0</strong></div>
+          <div><span>Camera distance</span><strong id="zoomValue">3.40e+0</strong></div>
           <div><span>Frame</span><strong id="frameValue">--</strong></div>
           <div><span>Samples</span><strong id="sampleValue">0 / 24</strong></div>
           <div><span>Precision</span><strong id="precisionValue">FP32</strong></div>
         </section>
-        <button id="screenshotBtn" class="primary-button" type="button">Save current view</button>
       </aside>
     </main>
 
-    <div class="hint glass"><span>Drag: orbit</span><span>Right drag: pan</span><span>Wheel: focus + zoom</span><span>R: reset</span><span>H: UI</span></div>
+    <div class="hint glass"><span>Drag: orbit</span><span>Right drag: pan</span><span>Wheel: focus + zoom</span><span>S: high-res PNG</span><span>R: reset</span><span>H: UI</span></div>
     <div id="errorPanel" class="error-panel glass" hidden role="alert">
       <h2>The renderer could not start</h2><p id="errorMessage"></p><button type="button" onclick="location.reload()">Try again</button>
     </div>

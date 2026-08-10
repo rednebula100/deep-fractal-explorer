@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const DEFAULT_VIEW = Object.freeze({
+  theta: 0.5,
+  phi: Math.PI * 0.5 - 0.2,
+  distance: 3.4,
+  fov: THREE.MathUtils.radToDeg(2 * Math.atan(1 / 1.5)),
+  framingOffsetX: 0.23,
+});
 
 function mandelbulbDistance(point, power, iterations, distortion) {
   const c = new THREE.Vector3(point.x * distortion, point.y, point.z / distortion);
@@ -45,23 +52,26 @@ function raySphere(origin, direction, radius = 1.65) {
 }
 
 export class CameraController {
-  constructor(canvas, onChange, getFractalSettings) {
+  constructor(canvas, onChange, getFractalSettings, onStateChange = () => {}) {
     this.canvas = canvas;
     this.onChange = onChange;
     this.getFractalSettings = getFractalSettings;
+    this.onStateChange = onStateChange;
     this.target = new THREE.Vector3();
     this.position = new THREE.Vector3();
     this.forward = new THREE.Vector3();
     this.right = new THREE.Vector3();
     this.up = new THREE.Vector3();
-    this.theta = 0.56;
-    this.phi = 1.18;
-    this.distance = 4.6;
-    this.fov = 42;
+    this.theta = DEFAULT_VIEW.theta;
+    this.phi = DEFAULT_VIEW.phi;
+    this.distance = DEFAULT_VIEW.distance;
+    this.fov = DEFAULT_VIEW.fov;
+    this.framingOffsetX = DEFAULT_VIEW.framingOffsetX;
     this.pointer = new THREE.Vector2();
     this.drag = null;
     this.interacting = false;
     this.autoPilot = false;
+    this.centerLocked = false;
     this.interactionTimer = 0;
     this.minimumDistance = 5e-11;
     this.#bindEvents();
@@ -71,6 +81,7 @@ export class CameraController {
   #bindEvents() {
     this.canvas.addEventListener('contextmenu', (event) => event.preventDefault());
     this.canvas.addEventListener('pointerdown', (event) => {
+      if (this.autoPilot) this.setAutoPilot(false);
       this.canvas.setPointerCapture(event.pointerId);
       this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: event.button === 2 || event.shiftKey };
       this.#markInteraction();
@@ -83,7 +94,7 @@ export class CameraController {
       this.drag.x = event.clientX;
       this.drag.y = event.clientY;
 
-      if (this.drag.pan) {
+      if (this.drag.pan && !this.centerLocked) {
         const worldPerPixel = 2 * this.distance * Math.tan(THREE.MathUtils.degToRad(this.fov * 0.5)) / Math.max(1, this.canvas.clientHeight);
         this.target.addScaledVector(this.right, -deltaX * worldPerPixel);
         this.target.addScaledVector(this.up, deltaY * worldPerPixel);
@@ -103,9 +114,10 @@ export class CameraController {
     this.canvas.addEventListener('pointercancel', endDrag);
     this.canvas.addEventListener('wheel', (event) => {
       event.preventDefault();
+      if (this.autoPilot) this.setAutoPilot(false);
       this.#updatePointer(event);
       const factor = Math.exp(THREE.MathUtils.clamp(event.deltaY, -180, 180) * 0.0016);
-      if (factor < 1) {
+      if (factor < 1 && !this.centerLocked) {
         const hit = this.#findFocusPoint(this.pointer.x, this.pointer.y);
         if (hit) {
           const focusStrength = THREE.MathUtils.clamp((1 - factor) * 2.8, 0.08, 0.42);
@@ -168,28 +180,58 @@ export class CameraController {
     ).multiplyScalar(this.distance).add(this.target);
     this.forward.copy(this.target).sub(this.position).normalize();
     this.right.crossVectors(this.forward, WORLD_UP).normalize();
+    const horizontalFraming = this.distance
+      * Math.tan(THREE.MathUtils.degToRad(this.fov * 0.5))
+      * this.framingOffsetX;
+    this.forward.copy(this.target)
+      .addScaledVector(this.right, horizontalFraming)
+      .sub(this.position)
+      .normalize();
+    this.right.crossVectors(this.forward, WORLD_UP).normalize();
     this.up.crossVectors(this.right, this.forward).normalize();
   }
 
   update(deltaSeconds) {
     if (!this.autoPilot || this.interacting) return false;
+    this.target.set(0, 0, 0);
     this.theta += deltaSeconds * 0.085;
-    this.phi = 1.18 + Math.sin(performance.now() * 0.00011) * 0.16;
+    const elapsed = performance.now() * 0.001;
+    this.phi = DEFAULT_VIEW.phi - Math.sin(elapsed * 0.5) * 0.2;
+    this.distance = DEFAULT_VIEW.distance + Math.cos(elapsed * 0.3) * 0.45;
     this.updateBasis();
     return true;
   }
 
   reset() {
+    this.autoPilot = false;
     this.target.set(0, 0, 0);
-    this.theta = 0.56;
-    this.phi = 1.18;
-    this.distance = 4.6;
+    this.theta = DEFAULT_VIEW.theta;
+    this.phi = DEFAULT_VIEW.phi;
+    this.distance = DEFAULT_VIEW.distance;
+    this.fov = DEFAULT_VIEW.fov;
     this.updateBasis();
+    this.onStateChange();
     this.onChange(true);
   }
 
   setAutoPilot(enabled) {
     this.autoPilot = enabled;
+    if (enabled) {
+      this.target.set(0, 0, 0);
+      this.distance = DEFAULT_VIEW.distance;
+      this.updateBasis();
+    }
+    this.onStateChange();
+    this.onChange(false);
+  }
+
+  setCenterLocked(enabled) {
+    this.centerLocked = enabled;
+    if (enabled) {
+      this.target.set(0, 0, 0);
+      this.updateBasis();
+    }
+    this.onStateChange();
     this.onChange(false);
   }
 
@@ -200,7 +242,7 @@ export class CameraController {
   dive(factor = 0.1) {
     const hit = this.#findFocusPoint(0, 0);
     if (!hit) return false;
-    this.target.copy(hit);
+    if (!this.centerLocked) this.target.copy(hit);
     this.distance = Math.max(this.distance * factor, this.minimumDistance);
     this.updateBasis();
     this.#markInteraction();

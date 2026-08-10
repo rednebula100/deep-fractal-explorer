@@ -4,6 +4,15 @@
 
 A real-time Mandelbulb explorer built for calm, continuous dives instead of noisy demo-scene rendering. Version 2 replaces the original p5.js fragment-shader prototype with a WebGL 2 renderer, progressive temporal accumulation, adaptive interaction quality, and a two-float deep-coordinate path.
 
+## Restored v1 experience
+
+- The original two-color orbit-trap gradient is explicit again; neither color is synthesized from a single "main" color.
+- X-Ray is once again a dedicated volumetric integration mode instead of a surface-miss highlight.
+- Center Lock is restored, and start/reset/auto-pilot use a centered overview framing.
+- High-Res Preview increases internal resolution and accumulation quality while the view is still.
+- High-resolution PNG export renders into a separate 1–3x target with 1x1–4x4 temporal AA, up to GPU and memory-safe limits.
+- Fine `0.001` Power entry, Space randomize, `S` export, and `X` X-Ray shortcuts are restored.
+
 ## What changed in v2
 
 - Stable, screen-space sphere-tracing tolerances instead of fixed microscopic epsilon values.
@@ -49,6 +58,11 @@ npm run check
 - Right drag or Shift-drag: pan
 - Wheel: focus on the surface under the pointer and zoom
 - Dive ×10: refine the center hit point and move one safe decade closer
+- Center Lock: keep navigation framed around the complete Mandelbulb
+- High-Res Preview: converge a denser, 64-sample still preview
+- `S`: render and save a high-resolution PNG
+- `X`: toggle volumetric X-Ray
+- `Space`: randomize the fractal and its two-color palette
 - `R`: reset view
 - `H`: hide or show the interface
 
