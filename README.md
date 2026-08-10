@@ -1,5 +1,7 @@
 # Deep Fractal Explorer
 
+**Live demo:** https://rednebula100.github.io/deep-fractal-explorer/
+
 A real-time Mandelbulb explorer built for calm, continuous dives instead of noisy demo-scene rendering. Version 2 replaces the original p5.js fragment-shader prototype with a WebGL 2 renderer, progressive temporal accumulation, adaptive interaction quality, and a two-float deep-coordinate path.
 
 ## What changed in v2
