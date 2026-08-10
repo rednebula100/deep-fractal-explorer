@@ -89,9 +89,9 @@
           </div>
           <label class="control-row" for="digitsSlider"><span>Decimal digits</span><output id="digitsValue">160</output></label>
           <input id="digitsSlider" type="range" min="80" max="500" step="20" value="160" />
-          <button id="referenceBtn" class="primary-button" type="button">Build CPU reference</button>
+          <button id="referenceBtn" class="primary-button" type="button">Build CPU + GPU reference</button>
           <div id="referenceStatus" class="reference-status" role="status">Oracle ready to run</div>
-          <p class="lab-note">Builds a high-precision Power-8 orbit and 3x3 Jacobians. It does not drive pixels yet.</p>
+          <p class="lab-note">Uploads the Power-8 orbit and 3x3 Jacobians to the experimental deep-pixel path, then auto-rebases on deep dives. Invalid deltas fall back to DF48.</p>
         </section>
 
         <section class="stats" aria-live="polite">

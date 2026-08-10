@@ -36,6 +36,7 @@ let colorDrift = false;
 let lastStatsUpdate = 0;
 let autoPilotButton;
 let centerLockButton;
+let referenceBuildId = 0;
 
 function showError(error) {
   errorMessage.textContent = error instanceof Error ? error.message : String(error);
@@ -53,7 +54,7 @@ function invalidate(interacting = controller?.interacting ?? false) {
 }
 
 function updateStats(stats, timestamp) {
-  if (!stats || timestamp - lastStatsUpdate < 100) return;
+  if (!stats || (timestamp - lastStatsUpdate < 100 && stats.sample < stats.targetSamples)) return;
   lastStatsUpdate = timestamp;
   document.querySelector('#zoomValue').textContent = controller.distance.toExponential(2);
   document.querySelector('#frameValue').textContent = `${stats.frameMs.toFixed(1)} ms`;
@@ -100,6 +101,57 @@ function syncCameraUi() {
   if (centerLockButton) setPressed(centerLockButton, controller.centerLocked);
 }
 
+async function buildReference({ automatic = false } = {}) {
+  const digitsSlider = document.querySelector('#digitsSlider');
+  const referenceButton = document.querySelector('#referenceBtn');
+  const referenceStatus = document.querySelector('#referenceStatus');
+  if (Math.abs(settings.power - 8) >= 0.0005 || Math.abs(settings.distortion - 1) >= 0.0005) {
+    renderer.clearReferenceOrbit();
+    if (!automatic) {
+      referenceStatus.dataset.state = 'error';
+      referenceStatus.textContent = 'Power 8 and distortion 1.0 are required for the GPU reference prototype.';
+    }
+    return;
+  }
+
+  const buildId = ++referenceBuildId;
+  const precisionDigits = Number.parseInt(digitsSlider.value, 10);
+  const referencePoint = controller.getReferencePoint();
+  referenceButton.disabled = true;
+  referenceStatus.dataset.state = 'working';
+  referenceStatus.textContent = automatic
+    ? `Auto-rebasing ${precisionDigits}-digit GPU reference...`
+    : `Computing ${precisionDigits}-digit orbit off the render thread...`;
+  try {
+    const reference = await referenceClient.compute({
+      center: {
+        x: referencePoint.x.toPrecision(17),
+        y: referencePoint.y.toPrecision(17),
+        z: referencePoint.z.toPrecision(17),
+      },
+      precisionDigits,
+      iterations: settings.orbitIterations,
+      includeExact: false,
+      includeJacobians: true,
+    });
+    if (buildId !== referenceBuildId) return;
+    latestReference = reference;
+    const singularNote = reference.singularSteps ? ` · ${reference.singularSteps} singular` : '';
+    if (reference.singularSteps) renderer.clearReferenceOrbit();
+    else renderer.setReferenceOrbit(reference);
+    referenceStatus.dataset.state = reference.singularSteps ? 'error' : 'success';
+    const gpuState = reference.singularSteps ? 'GPU rejected' : automatic ? 'GPU auto-rebased' : 'GPU reference ready';
+    referenceStatus.textContent = `${precisionDigits} digits · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${singularNote}`;
+  } catch (error) {
+    if (buildId === referenceBuildId && error?.name !== 'AbortError') {
+      referenceStatus.dataset.state = 'error';
+      referenceStatus.textContent = error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    if (buildId === referenceBuildId) referenceButton.disabled = false;
+  }
+}
+
 function bindUi() {
   const powerSlider = document.querySelector('#powerSlider');
   const powerNumber = document.querySelector('#powerNumber');
@@ -132,42 +184,7 @@ function bindUi() {
   });
 
   const referenceButton = document.querySelector('#referenceBtn');
-  const referenceStatus = document.querySelector('#referenceStatus');
-  referenceButton.addEventListener('click', async () => {
-    if (Math.abs(settings.power - 8) >= 0.0005) {
-      referenceStatus.dataset.state = 'error';
-      referenceStatus.textContent = 'Power 8 is required for the reference prototype.';
-      return;
-    }
-    const precisionDigits = Number.parseInt(digitsSlider.value, 10);
-    const referencePoint = controller.getReferencePoint();
-    referenceButton.disabled = true;
-    referenceStatus.dataset.state = 'working';
-    referenceStatus.textContent = `Computing ${precisionDigits}-digit orbit off the render thread...`;
-    try {
-      latestReference = await referenceClient.compute({
-        center: {
-          x: referencePoint.x.toPrecision(17),
-          y: referencePoint.y.toPrecision(17),
-          z: referencePoint.z.toPrecision(17),
-        },
-        precisionDigits,
-        iterations: settings.orbitIterations,
-        includeExact: false,
-        includeJacobians: true,
-      });
-      const singularNote = latestReference.singularSteps ? ` · ${latestReference.singularSteps} singular` : '';
-      referenceStatus.dataset.state = latestReference.singularSteps ? 'error' : 'success';
-      referenceStatus.textContent = `${precisionDigits} digits · ${latestReference.steps} Jacobians · ${latestReference.durationMs.toFixed(1)} ms${singularNote}`;
-    } catch (error) {
-      if (error?.name !== 'AbortError') {
-        referenceStatus.dataset.state = 'error';
-        referenceStatus.textContent = error instanceof Error ? error.message : String(error);
-      }
-    } finally {
-      referenceButton.disabled = false;
-    }
-  });
+  referenceButton.addEventListener('click', () => buildReference());
 
   for (const [id, key] of [['colorAPicker', 'colorA'], ['colorBPicker', 'colorB']]) {
     const picker = document.querySelector(`#${id}`);
@@ -218,7 +235,9 @@ function bindUi() {
   });
 
   document.querySelector('#resetBtn').addEventListener('click', () => controller.reset());
-  document.querySelector('#diveBtn').addEventListener('click', () => controller.dive());
+  document.querySelector('#diveBtn').addEventListener('click', () => {
+    if (controller.dive() && controller.distance < 2.5e-3) buildReference({ automatic: true });
+  });
   document.querySelector('#randomizeBtn').addEventListener('click', () => {
     const powers = [4, 6, 8, 8, 8, 10, 12];
     settings.power = powers[Math.floor(Math.random() * powers.length)];
