@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { BinaryScale } from './BinaryScale.js';
 import { computeReferenceOrbit } from './mandelbulbReference.js';
 import {
+  computeNonlinearPerturbation,
   computeScaledLinearPerturbation,
   scaledVectorLog2Length,
   scaledVectorToDecimalStrings,
@@ -63,5 +64,45 @@ describe('exponent-separated Mandelbulb perturbations', () => {
       expect(relativeError.lessThan('2e-15')).toBe(true);
     }
     expect(scaledVectorLog2Length(result.deltas.at(-1))).toBeLessThan(-1600);
+  });
+
+  it('continues with the full nonlinear difference after the linear patch grows', () => {
+    const center = [-0.18, 0.42, 0.11];
+    const deltaCenter = [2e-4, -1.5e-4, 0.75e-4];
+    const iterations = 5;
+    const reference = computeReferenceOrbit({
+      center: { x: String(center[0]), y: String(center[1]), z: String(center[2]) },
+      precisionDigits: 120,
+      iterations,
+    });
+    const direct = computeReferenceOrbit({
+      center: {
+        x: (center[0] + deltaCenter[0]).toPrecision(17),
+        y: (center[1] + deltaCenter[1]).toPrecision(17),
+        z: (center[2] + deltaCenter[2]).toPrecision(17),
+      },
+      precisionDigits: 120,
+      iterations,
+    });
+    const nonlinear = computeNonlinearPerturbation(reference, deltaCenter);
+    const linear = computeScaledLinearPerturbation(
+      reference,
+      deltaCenter,
+      BinaryScale.fromNumber(1),
+    );
+    const expected = [0, 1, 2].map((axis) => (
+      direct.positions[iterations * 3 + axis] - reference.positions[iterations * 3 + axis]
+    ));
+    const nonlinearError = Math.hypot(...expected.map((component, axis) => (
+      nonlinear.deltas[iterations][axis] - component
+    )));
+    const linearLast = linear.deltas[iterations];
+    const linearScale = 2 ** linearLast.exponent2;
+    const linearError = Math.hypot(...expected.map((component, axis) => (
+      linearLast.mantissa[axis] * linearScale - component
+    )));
+
+    expect(nonlinearError).toBeLessThan(1e-12);
+    expect(nonlinearError).toBeLessThan(linearError * 1e-3);
   });
 });

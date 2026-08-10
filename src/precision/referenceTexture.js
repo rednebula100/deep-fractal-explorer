@@ -1,6 +1,7 @@
 import { splitFloat64 } from '../engine/precision.js';
 
 export const REFERENCE_BLOCK_SIZE = 8;
+export const MAX_REFERENCE_ORBITS = 5;
 const BLOCK_TEXELS = 7;
 
 function assertReference(reference) {
@@ -53,12 +54,37 @@ function matrixNorm(matrix) {
   return Math.hypot(...matrix);
 }
 
+function matrixDeterminant(matrix) {
+  return matrix[0] * (matrix[4] * matrix[8] - matrix[5] * matrix[7])
+    - matrix[1] * (matrix[3] * matrix[8] - matrix[5] * matrix[6])
+    + matrix[2] * (matrix[3] * matrix[7] - matrix[4] * matrix[6]);
+}
+
+function minimumSingularValueLowerBound(matrix) {
+  const upperBound = matrixNorm(matrix);
+  if (upperBound === 0 || !Number.isFinite(upperBound)) return 0;
+  return Math.abs(matrixDeterminant(matrix)) / (upperBound * upperBound);
+}
+
 function normalizeMatrix(matrix) {
   const maximum = Math.max(...matrix.map(Math.abs));
   if (maximum === 0) return { mantissa: Array(9).fill(0), exponent2: 0 };
   const exponent2 = Math.floor(Math.log2(maximum));
   const factor = 2 ** -exponent2;
   return { mantissa: matrix.map((component) => component * factor), exponent2 };
+}
+
+function referenceConditioningRadius(reference, step) {
+  const offset = step * 3;
+  const x = reference.positions[offset];
+  const z = reference.positions[offset + 2];
+  const polarRadius = Math.hypot(x, z);
+  if (step >= reference.steps) return Math.min(reference.radii[step], polarRadius);
+  const jacobian = reference.jacobians.subarray(step * 9, step * 9 + 9);
+  const upperBound = matrixNorm(jacobian);
+  const lowerBound = minimumSingularValueLowerBound(jacobian);
+  const conditioning = upperBound === 0 ? 0 : Math.min(1, lowerBound / upperBound);
+  return Math.min(reference.radii[step], polarRadius) * conditioning;
 }
 
 function packReferenceBlocks(reference) {
@@ -79,7 +105,11 @@ function packReferenceBlocks(reference) {
       centerTransform = addMatrices(multiplyMatrices(jacobian, centerTransform), identityMatrix());
       maximumTransformNorm = Math.max(maximumTransformNorm, matrixNorm(transform));
       maximumCenterNorm = Math.max(maximumCenterNorm, matrixNorm(centerTransform));
-      minimumRadius = Math.min(minimumRadius, reference.radii[step], reference.radii[step + 1]);
+      minimumRadius = Math.min(
+        minimumRadius,
+        referenceConditioningRadius(reference, step),
+        referenceConditioningRadius(reference, step + 1),
+      );
     }
     const normalizedTransform = normalizeMatrix(transform);
     const normalizedCenter = normalizeMatrix(centerTransform);
@@ -105,6 +135,7 @@ export function packReferenceOrbit(reference) {
   const positions = packSplitVectors(reference.positions);
   for (let step = 0; step <= reference.steps; step += 1) {
     positions.high[step * 4 + 3] = reference.radii[step];
+    positions.low[step * 4 + 3] = referenceConditioningRadius(reference, step);
   }
   const blocks = packReferenceBlocks(reference);
   const jacobianRows = new Float32Array(Math.max(1, reference.steps * 3) * 4);
@@ -140,5 +171,59 @@ export function packReferenceOrbit(reference) {
     blockSize: REFERENCE_BLOCK_SIZE,
     centerHigh,
     centerLow,
+  };
+}
+
+function copyTextureRow(target, targetWidth, row, source) {
+  target.set(source, row * targetWidth * 4);
+}
+
+export function packReferenceSet(references) {
+  if (!Array.isArray(references) || references.length === 0 || references.length > MAX_REFERENCE_ORBITS) {
+    throw new RangeError(`Reference sets must contain between 1 and ${MAX_REFERENCE_ORBITS} orbits.`);
+  }
+  const packed = references.map(packReferenceOrbit);
+  const count = packed.length;
+  const positionWidth = Math.max(...packed.map((reference) => reference.positionWidth));
+  const jacobianWidth = Math.max(...packed.map((reference) => reference.jacobianWidth));
+  const blockWidth = Math.max(...packed.map((reference) => reference.blockWidth));
+  const positionsHigh = new Float32Array(positionWidth * count * 4);
+  const positionsLow = new Float32Array(positionWidth * count * 4);
+  const jacobianRows = new Float32Array(jacobianWidth * count * 4);
+  const blockData = new Float32Array(blockWidth * count * 4);
+  const steps = new Int32Array(MAX_REFERENCE_ORBITS);
+  const blockCounts = new Int32Array(MAX_REFERENCE_ORBITS);
+  const localOffsets = new Float32Array(MAX_REFERENCE_ORBITS * 3);
+
+  for (let index = 0; index < count; index += 1) {
+    const reference = references[index];
+    const orbit = packed[index];
+    copyTextureRow(positionsHigh, positionWidth, index, orbit.positionsHigh);
+    copyTextureRow(positionsLow, positionWidth, index, orbit.positionsLow);
+    copyTextureRow(jacobianRows, jacobianWidth, index, orbit.jacobianRows);
+    copyTextureRow(blockData, blockWidth, index, orbit.blockData);
+    steps[index] = orbit.steps;
+    blockCounts[index] = orbit.blockCount;
+    const localOffset = reference.localOffset ?? [0, 0, 0];
+    if (!Array.isArray(localOffset) || localOffset.length !== 3 || !localOffset.every(Number.isFinite)) {
+      throw new TypeError('Reference local offsets must contain three finite numbers.');
+    }
+    localOffsets.set(localOffset, index * 3);
+  }
+
+  return {
+    count,
+    positionWidth,
+    jacobianWidth,
+    blockWidth,
+    positionsHigh,
+    positionsLow,
+    jacobianRows,
+    blockData,
+    steps,
+    blockCounts,
+    localOffsets,
+    centerHigh: packed[0].centerHigh,
+    centerLow: packed[0].centerLow,
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeReferenceOrbit } from './mandelbulbReference.js';
-import { packReferenceOrbit } from './referenceTexture.js';
+import { packReferenceOrbit, packReferenceSet } from './referenceTexture.js';
 
 describe('GPU reference texture packing', () => {
   it('packs split reference positions and row-major Jacobians', () => {
@@ -18,6 +18,7 @@ describe('GPU reference texture packing', () => {
     expect(packed.jacobianRows[1]).toBeCloseTo(reference.jacobians[1], 5);
     expect(packed.jacobianRows[2]).toBeCloseTo(reference.jacobians[2], 5);
     expect(packed.positionsHigh[3]).toBeCloseTo(reference.radii[0], 6);
+    expect(packed.positionsLow[3]).toBeLessThanOrEqual(packed.positionsHigh[3]);
     expect(packed.blockCount).toBe(1);
     expect(packed.blockSize).toBe(8);
     expect(packed.blockData.length).toBe(packed.blockWidth * 4);
@@ -49,5 +50,32 @@ describe('GPU reference texture packing', () => {
     const oneFloatError = Math.abs(packed.positionsHigh[0] - original);
     const splitError = Math.abs(packed.positionsHigh[0] + packed.positionsLow[0] - original);
     expect(splitError).toBeLessThan(oneFloatError);
+  });
+
+  it('packs multiple reference orbits into independent texture rows', () => {
+    const first = computeReferenceOrbit({
+      center: { x: '-0.18', y: '0.42', z: '0.11' },
+      precisionDigits: 100,
+      iterations: 9,
+    });
+    const second = computeReferenceOrbit({
+      center: { x: '-0.17', y: '0.41', z: '0.12' },
+      precisionDigits: 100,
+      iterations: 6,
+    });
+    first.localOffset = [0, 0, 0];
+    second.localOffset = [1.2, -0.4, 0.25];
+    const packed = packReferenceSet([first, second]);
+
+    expect(packed.count).toBe(2);
+    expect(packed.positionWidth).toBe(first.steps + 1);
+    expect(packed.positionsHigh.length).toBe(packed.positionWidth * packed.count * 4);
+    expect(packed.steps[0]).toBe(first.steps);
+    expect(packed.steps[1]).toBe(second.steps);
+    expect(packed.localOffsets[3]).toBeCloseTo(1.2, 5);
+    expect(packed.localOffsets[4]).toBeCloseTo(-0.4, 5);
+    expect(packed.localOffsets[5]).toBeCloseTo(0.25, 5);
+    const secondRow = packed.positionWidth * 4;
+    expect(packed.positionsHigh[secondRow]).toBeCloseTo(second.positions[0], 5);
   });
 });

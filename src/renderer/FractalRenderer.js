@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { calculateInternalSize, sampleJitter, splitVector3 } from '../engine/precision.js';
 import { calculateExportSize, exportSampleCount } from '../engine/quality.js';
-import { packReferenceOrbit } from '../precision/referenceTexture.js';
+import { MAX_REFERENCE_ORBITS, packReferenceSet } from '../precision/referenceTexture.js';
 import { displayFragmentShader, fractalFragmentShader, fullscreenVertexShader } from './shaders.js';
 
 const fullscreenCamera = new THREE.Camera();
 
-function createFloatDataTexture(data, width) {
-  const texture = new THREE.DataTexture(data, width, 1, THREE.RGBAFormat, THREE.FloatType);
+function createFloatDataTexture(data, width, height = 1) {
+  const texture = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.FloatType);
   texture.minFilter = THREE.NearestFilter;
   texture.magFilter = THREE.NearestFilter;
   texture.generateMipmaps = false;
@@ -76,6 +76,14 @@ export class FractalRenderer {
     this.referenceCenterLow = new THREE.Vector3();
     this.jitter = new THREE.Vector2();
     this.referenceSteps = 0;
+    this.referenceCount = 0;
+    this.referenceScaleDescriptor = { mantissa: 1, exponent2: 0 };
+    this.referenceStepsByOrbit = new Int32Array(MAX_REFERENCE_ORBITS);
+    this.referenceBlockCounts = new Int32Array(MAX_REFERENCE_ORBITS);
+    this.referenceLocalOffsets = Array.from(
+      { length: MAX_REFERENCE_ORBITS },
+      () => new THREE.Vector3(),
+    );
     this.referencePositionHighTexture = createFloatDataTexture(new Float32Array(4), 1);
     this.referencePositionLowTexture = createFloatDataTexture(new Float32Array(4), 1);
     this.referenceJacobianTexture = createFloatDataTexture(new Float32Array(4), 1);
@@ -96,8 +104,13 @@ export class FractalRenderer {
       uArbitraryDepth: { value: 0 },
       uDeepScaleMantissa: { value: 1 },
       uDeepScaleExponent: { value: 0 },
+      uReferenceScaleRatio: { value: 1 },
       uDeepCameraOrigin: { value: new THREE.Vector3(0, 0, 1) },
       uReferenceSteps: { value: 0 },
+      uReferenceCount: { value: 0 },
+      uReferenceStepsByOrbit: { value: this.referenceStepsByOrbit },
+      uReferenceBlockCounts: { value: this.referenceBlockCounts },
+      uReferenceLocalOffsets: { value: this.referenceLocalOffsets },
       uReferencePositionsHigh: { value: this.referencePositionHighTexture },
       uReferencePositionsLow: { value: this.referencePositionLowTexture },
       uReferenceJacobians: { value: this.referenceJacobianTexture },
@@ -214,17 +227,28 @@ export class FractalRenderer {
 
   #canUsePerturbation(deepMode) {
     return deepMode
+      && this.referenceCount > 0
       && this.referenceSteps > 0
       && Math.abs(this.settings.power - 8) < 0.0005
       && Math.abs(this.settings.distortion - 1) < 0.0005;
   }
 
   setReferenceOrbit(reference) {
-    const packed = packReferenceOrbit(reference);
-    const positionHigh = createFloatDataTexture(packed.positionsHigh, packed.positionWidth);
-    const positionLow = createFloatDataTexture(packed.positionsLow, packed.positionWidth);
-    const jacobians = createFloatDataTexture(packed.jacobianRows, packed.jacobianWidth);
-    const blocks = createFloatDataTexture(packed.blockData, packed.blockWidth);
+    this.setReferenceOrbitSet([reference]);
+  }
+
+  setReferenceOrbitSet(references) {
+    const packed = packReferenceSet(references);
+    const scaleDescriptor = references[0]?.scaleDescriptor;
+    if (scaleDescriptor
+      && Number.isFinite(scaleDescriptor.mantissa)
+      && Number.isInteger(scaleDescriptor.exponent2)) {
+      this.referenceScaleDescriptor = { ...scaleDescriptor };
+    }
+    const positionHigh = createFloatDataTexture(packed.positionsHigh, packed.positionWidth, packed.count);
+    const positionLow = createFloatDataTexture(packed.positionsLow, packed.positionWidth, packed.count);
+    const jacobians = createFloatDataTexture(packed.jacobianRows, packed.jacobianWidth, packed.count);
+    const blocks = createFloatDataTexture(packed.blockData, packed.blockWidth, packed.count);
     this.referencePositionHighTexture.dispose();
     this.referencePositionLowTexture.dispose();
     this.referenceJacobianTexture.dispose();
@@ -233,20 +257,31 @@ export class FractalRenderer {
     this.referencePositionLowTexture = positionLow;
     this.referenceJacobianTexture = jacobians;
     this.referenceBlockTexture = blocks;
-    this.referenceSteps = packed.steps;
+    this.referenceCount = packed.count;
+    this.referenceSteps = packed.steps[0];
+    this.referenceStepsByOrbit.set(packed.steps);
+    this.referenceBlockCounts.set(packed.blockCounts);
+    for (let index = 0; index < MAX_REFERENCE_ORBITS; index += 1) {
+      this.referenceLocalOffsets[index].fromArray(packed.localOffsets, index * 3);
+    }
     this.referenceCenterHigh.fromArray(packed.centerHigh);
     this.referenceCenterLow.fromArray(packed.centerLow);
     this.fractalUniforms.uReferencePositionsHigh.value = positionHigh;
     this.fractalUniforms.uReferencePositionsLow.value = positionLow;
     this.fractalUniforms.uReferenceJacobians.value = jacobians;
     this.fractalUniforms.uReferenceBlocks.value = blocks;
-    this.fractalUniforms.uReferenceBlockCount.value = packed.blockCount;
-    this.fractalUniforms.uReferenceSteps.value = packed.steps;
+    this.fractalUniforms.uReferenceCount.value = packed.count;
+    this.fractalUniforms.uReferenceBlockCount.value = packed.blockCounts[0];
+    this.fractalUniforms.uReferenceSteps.value = packed.steps[0];
     this.invalidate(false);
   }
 
   clearReferenceOrbit() {
+    this.referenceCount = 0;
     this.referenceSteps = 0;
+    this.referenceStepsByOrbit.fill(0);
+    this.referenceBlockCounts.fill(0);
+    this.fractalUniforms.uReferenceCount.value = 0;
     this.fractalUniforms.uReferenceSteps.value = 0;
     this.fractalUniforms.uReferenceBlockCount.value = 0;
     this.invalidate(false);
@@ -292,6 +327,12 @@ export class FractalRenderer {
     uniforms.uArbitraryDepth.value = arbitraryDepth ? 1 : 0;
     uniforms.uDeepScaleMantissa.value = scale.mantissa;
     uniforms.uDeepScaleExponent.value = scale.exponent2;
+    const referenceExponentDelta = this.referenceScaleDescriptor.exponent2 - scale.exponent2;
+    uniforms.uReferenceScaleRatio.value = referenceExponentDelta > 120
+      ? 2 ** 120
+      : referenceExponentDelta < -120
+        ? 0
+        : (this.referenceScaleDescriptor.mantissa / scale.mantissa) * (2 ** referenceExponentDelta);
     uniforms.uDeepCameraOrigin.value.copy(camera.deepCameraOrigin).multiplyScalar(renderDistance);
     uniforms.uTime.value = timeSeconds;
     uniforms.uPower.value = this.settings.power;
@@ -331,7 +372,9 @@ export class FractalRenderer {
         : deepMode
           ? Math.min(this.settings.highQuality ? 8 : 4, this.settings.idleSamples)
           : this.settings.highQuality ? Math.max(this.settings.idleSamples, 64) : this.settings.idleSamples,
-      precision: arbitraryDepth && perturbationActive ? 'P-XR' : perturbationActive ? 'P-DF48' : deepMode ? 'DF48' : 'FP32',
+      precision: arbitraryDepth && perturbationActive
+        ? `P-XR×${this.referenceCount}`
+        : perturbationActive ? 'P-DF48' : deepMode ? 'DF48' : 'FP32',
       width: this.targetWidth,
       height: this.targetHeight,
     };
@@ -399,6 +442,12 @@ export class FractalRenderer {
       uniforms.uArbitraryDepth.value = arbitraryDepth ? 1 : 0;
       uniforms.uDeepScaleMantissa.value = scaleDescriptor.mantissa;
       uniforms.uDeepScaleExponent.value = scaleDescriptor.exponent2;
+      const referenceExponentDelta = this.referenceScaleDescriptor.exponent2 - scaleDescriptor.exponent2;
+      uniforms.uReferenceScaleRatio.value = referenceExponentDelta > 120
+        ? 2 ** 120
+        : referenceExponentDelta < -120
+          ? 0
+          : (this.referenceScaleDescriptor.mantissa / scaleDescriptor.mantissa) * (2 ** referenceExponentDelta);
       uniforms.uDeepCameraOrigin.value.copy(camera.deepCameraOrigin).multiplyScalar(renderDistance);
       uniforms.uTime.value = performance.now() * 0.001;
       uniforms.uPower.value = this.settings.power;

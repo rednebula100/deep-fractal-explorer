@@ -1,5 +1,6 @@
 import Decimal from 'decimal.js';
 import { BinaryScale } from './BinaryScale.js';
+import { powerEightNumber } from './mandelbulbReference.js';
 
 const LOG2_ZERO = Number.NEGATIVE_INFINITY;
 
@@ -82,4 +83,25 @@ export function computeScaledLinearPerturbation(reference, localDelta, scale) {
   }
 
   return { deltaCenter, deltas, maximumLog2 };
+}
+
+export function computeNonlinearPerturbation(reference, deltaCenter, maximumSteps = reference.steps) {
+  if (!Array.isArray(deltaCenter) || deltaCenter.length !== 3 || !deltaCenter.every(Number.isFinite)) {
+    throw new TypeError('Delta center must contain three finite components.');
+  }
+  const steps = Math.min(reference.steps, maximumSteps);
+  const deltas = [[...deltaCenter]];
+  let delta = deltas[0];
+  for (let step = 0; step < steps; step += 1) {
+    const offset = step * 3;
+    const referencePosition = Array.from(reference.positions.subarray(offset, offset + 3));
+    const perturbedPosition = referencePosition.map((component, axis) => component + delta[axis]);
+    const referencePowered = powerEightNumber(referencePosition);
+    const perturbedPowered = powerEightNumber(perturbedPosition);
+    delta = perturbedPowered.map((component, axis) => (
+      component - referencePowered[axis] + deltaCenter[axis]
+    ));
+    deltas.push(delta);
+  }
+  return { deltaCenter: [...deltaCenter], deltas };
 }

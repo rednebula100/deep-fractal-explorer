@@ -288,6 +288,20 @@ export class CameraController {
     };
   }
 
+  getReferenceTileSeed(localX, localY, precisionDigits = 160) {
+    if (!Number.isFinite(localX) || !Number.isFinite(localY)) {
+      throw new TypeError('Reference tile offsets must be finite.');
+    }
+    const center = this.getReferenceCenter(precisionDigits);
+    const anchor = this.deepAnchor
+      ?? new DecimalVector3(center.x, center.y, center.z, precisionDigits);
+    const scale = this.getScaleDecimal(precisionDigits);
+    return anchor
+      .addScaled(this.right, new anchor.Decimal(scale).times(localX).toString())
+      .addScaled(this.up, new anchor.Decimal(scale).times(localY).toString())
+      .toStrings();
+  }
+
   activateDeepZoom(center, precisionDigits = 160) {
     if (!this.deepScale) this.deepScale = BinaryScale.fromNumber(Math.max(this.distance, Number.MIN_VALUE));
     if (!this.deepZoomActive) {
