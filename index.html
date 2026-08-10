@@ -91,7 +91,7 @@
           <input id="digitsSlider" type="range" min="80" max="500" step="20" value="160" />
           <button id="referenceBtn" class="primary-button" type="button">Build CPU + GPU reference</button>
           <div id="referenceStatus" class="reference-status" role="status">Oracle ready to run</div>
-          <p class="lab-note">P-XR×5 streams a center reference plus four surrounding Decimal boundary orbits, selects the nearest patch per sample, rejects orbit collapse, and switches to a full nonlinear orbit difference before curvature can dominate.</p>
+          <p class="lab-note">P-XR×5 measures failed GPU samples on a 9×5 feedback grid, rebuilds Decimal boundary references where glitches remain, retries healthier orbits per sample, and atomically rebases deep drag pans.</p>
         </section>
 
         <section class="stats" aria-live="polite">

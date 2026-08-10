@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BinaryScale } from '../precision/BinaryScale.js';
 import { DecimalVector3 } from '../precision/DecimalVector3.js';
+import { DEEP_RENDER_DISTANCE, deepPanDelta, rescaleDeepViewOffset } from './deepNavigation.js';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const DEFAULT_VIEW = Object.freeze({
@@ -80,6 +81,9 @@ export class CameraController {
     this.deepScale = null;
     this.deepAnchor = null;
     this.deepCameraOrigin = new THREE.Vector3();
+    this.deepViewOffset = new THREE.Vector3();
+    this.deepPanNeedsRebase = false;
+    this.deepNavigationRevision = 0;
     this.#bindEvents();
     this.updateBasis();
   }
@@ -101,6 +105,19 @@ export class CameraController {
       this.drag.y = event.clientY;
 
       if (this.drag.pan && this.deepZoomActive) {
+        const localDelta = deepPanDelta(
+          deltaX,
+          deltaY,
+          this.fov,
+          this.canvas.clientHeight,
+        );
+        this.deepViewOffset.addScaledVector(this.right, localDelta.x);
+        this.deepViewOffset.addScaledVector(this.up, localDelta.y);
+        this.deepPanNeedsRebase = true;
+        this.deepNavigationRevision += 1;
+        this.updateBasis();
+        this.#markInteraction();
+        this.onChange(true);
         return;
       }
       if (this.drag.pan && !this.centerLocked) {
@@ -110,6 +127,7 @@ export class CameraController {
       } else {
         this.theta -= deltaX * 0.005;
         this.phi = THREE.MathUtils.clamp(this.phi - deltaY * 0.005, 0.04, Math.PI - 0.04);
+        if (this.deepZoomActive) this.deepNavigationRevision += 1;
       }
       this.updateBasis();
       this.#markInteraction();
@@ -128,6 +146,8 @@ export class CameraController {
       const factor = Math.exp(THREE.MathUtils.clamp(event.deltaY, -180, 180) * 0.0016);
       if (this.deepZoomActive) {
         this.deepScale.multiply(factor);
+        rescaleDeepViewOffset(this.deepViewOffset, factor);
+        this.deepNavigationRevision += 1;
         this.updateBasis();
         this.#markInteraction();
         this.onChange(true);
@@ -240,6 +260,9 @@ export class CameraController {
     this.deepZoomActive = false;
     this.deepScale = null;
     this.deepAnchor = null;
+    this.deepViewOffset.set(0, 0, 0);
+    this.deepPanNeedsRebase = false;
+    this.deepNavigationRevision += 1;
     this.fov = DEFAULT_VIEW.fov;
     this.updateBasis();
     this.onStateChange();
@@ -252,6 +275,9 @@ export class CameraController {
       this.deepZoomActive = false;
       this.deepScale = null;
       this.deepAnchor = null;
+      this.deepViewOffset.set(0, 0, 0);
+      this.deepPanNeedsRebase = false;
+      this.deepNavigationRevision += 1;
       this.target.set(0, 0, 0);
       this.distance = DEFAULT_VIEW.distance;
       this.updateBasis();
@@ -275,7 +301,12 @@ export class CameraController {
   }
 
   getReferenceCenter(precisionDigits = 160) {
-    if (this.deepAnchor) return this.deepAnchor.toStrings();
+    if (this.deepAnchor) {
+      const scale = this.getScaleDecimal(precisionDigits);
+      return this.deepAnchor
+        .addScaled(this.deepViewOffset, scale)
+        .toStrings();
+    }
     const point = this.getReferencePoint();
     return DecimalVector3.fromNumbers(point.x, point.y, point.z, precisionDigits).toStrings();
   }
@@ -288,13 +319,27 @@ export class CameraController {
     };
   }
 
+  getReferenceTileDirection(localX, localY) {
+    if (!Number.isFinite(localX) || !Number.isFinite(localY)) {
+      throw new TypeError('Reference tile offsets must be finite.');
+    }
+    const direction = this.forward.clone()
+      .addScaledVector(this.right, localX / DEEP_RENDER_DISTANCE)
+      .addScaledVector(this.up, localY / DEEP_RENDER_DISTANCE)
+      .normalize();
+    return {
+      x: direction.x.toPrecision(17),
+      y: direction.y.toPrecision(17),
+      z: direction.z.toPrecision(17),
+    };
+  }
+
   getReferenceTileSeed(localX, localY, precisionDigits = 160) {
     if (!Number.isFinite(localX) || !Number.isFinite(localY)) {
       throw new TypeError('Reference tile offsets must be finite.');
     }
     const center = this.getReferenceCenter(precisionDigits);
-    const anchor = this.deepAnchor
-      ?? new DecimalVector3(center.x, center.y, center.z, precisionDigits);
+    const anchor = new DecimalVector3(center.x, center.y, center.z, precisionDigits);
     const scale = this.getScaleDecimal(precisionDigits);
     return anchor
       .addScaled(this.right, new anchor.Decimal(scale).times(localX).toString())
@@ -310,6 +355,9 @@ export class CameraController {
       this.theta = Math.atan2(orbitDirection.x, orbitDirection.z);
     }
     this.deepAnchor = new DecimalVector3(center.x, center.y, center.z, precisionDigits);
+    this.deepViewOffset.set(0, 0, 0);
+    this.deepPanNeedsRebase = false;
+    this.deepNavigationRevision += 1;
     const numericCenter = this.deepAnchor.toNumbers();
     this.target.set(numericCenter.x, numericCenter.y, numericCenter.z);
     this.deepZoomActive = true;
@@ -340,9 +388,23 @@ export class CameraController {
     return this.deepZoomActive ? this.deepScale.decimalDigitsBelowOne() : Math.max(0, -Math.log10(this.distance));
   }
 
+  needsDeepReferenceRebase() {
+    return this.deepZoomActive && this.deepPanNeedsRebase;
+  }
+
+  cancelDeepPanRebaseRequest() {
+    this.deepPanNeedsRebase = false;
+  }
+
+  getDeepNavigationRevision() {
+    return this.deepNavigationRevision;
+  }
+
   rollbackDeepDive(factor = 10) {
     if (!this.deepZoomActive) return false;
     this.deepScale.multiply(factor);
+    rescaleDeepViewOffset(this.deepViewOffset, factor);
+    this.deepNavigationRevision += 1;
     this.updateBasis();
     this.onChange(false);
     return true;
@@ -351,6 +413,8 @@ export class CameraController {
   dive(factor = 0.1) {
     if (this.deepZoomActive) {
       this.deepScale.multiply(factor);
+      rescaleDeepViewOffset(this.deepViewOffset, factor);
+      this.deepNavigationRevision += 1;
       this.updateBasis();
       this.#markInteraction();
       this.onChange(true);

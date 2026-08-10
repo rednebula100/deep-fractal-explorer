@@ -46,6 +46,7 @@ export const fractalFragmentShader = /* glsl */ `
   uniform int uColorAnimation;
   uniform int uPerturbationEnabled;
   uniform int uArbitraryDepth;
+  uniform int uDiagnosticMode;
   uniform int uReferenceSteps;
   uniform int uReferenceBlockCount;
   uniform int uReferenceCount;
@@ -58,6 +59,7 @@ export const fractalFragmentShader = /* glsl */ `
   uniform float uLightAngle;
   uniform float uCameraDistance;
   uniform float uFovTangent;
+  uniform float uAspect;
   uniform float uPixelWorld;
   uniform float uDeepScaleMantissa;
   uniform float uDeepScaleExponent;
@@ -380,12 +382,12 @@ export const fractalFragmentShader = /* glsl */ `
     return log2(max(abs(value.mantissa), 1e-30)) + value.exponent;
   }
 
-  int selectReferenceOrbit(vec3 localPoint, int excludedReference) {
+  int selectReferenceOrbit(vec3 localPoint, int excludedReferenceA, int excludedReferenceB) {
     int selected = 0;
     float bestDistance = 1e30;
     for (int index = 0; index < MAX_REFERENCE_ORBITS; index++) {
       if (index >= uReferenceCount) break;
-      if (index == excludedReference) continue;
+      if (index == excludedReferenceA || index == excludedReferenceB) continue;
       vec3 offset = localPoint - uReferenceLocalOffsets[index] * uReferenceScaleRatio;
       float distanceSquared = dot(offset, offset);
       if (distanceSquared < bestDistance) {
@@ -501,13 +503,46 @@ export const fractalFragmentShader = /* glsl */ `
   }
 
   float mapScaledPerturbed(vec3 localPoint, out float orbitTrap, out bool valid) {
-    int selectedReference = selectReferenceOrbit(localPoint, -1);
-    return mapScaledPerturbedReference(
+    int selectedReference = selectReferenceOrbit(localPoint, -1, -1);
+    float estimate = mapScaledPerturbedReference(
       localPoint,
       selectedReference,
       orbitTrap,
       valid
     );
+    if (!valid && uReferenceCount > 1) {
+      int secondReference = selectReferenceOrbit(localPoint, selectedReference, -1);
+      float secondTrap;
+      bool secondValid;
+      float secondEstimate = mapScaledPerturbedReference(
+        localPoint,
+        secondReference,
+        secondTrap,
+        secondValid
+      );
+      if (secondValid) {
+        orbitTrap = secondTrap;
+        valid = true;
+        return secondEstimate;
+      }
+      if (uReferenceCount > 2) {
+        int thirdReference = selectReferenceOrbit(localPoint, selectedReference, secondReference);
+        float thirdTrap;
+        bool thirdValid;
+        float thirdEstimate = mapScaledPerturbedReference(
+          localPoint,
+          thirdReference,
+          thirdTrap,
+          thirdValid
+        );
+        if (thirdValid) {
+          orbitTrap = thirdTrap;
+          valid = true;
+          return thirdEstimate;
+        }
+      }
+    }
+    return estimate;
   }
 
   float mapPerturbed(vec3 deltaC, out float orbitTrap, out bool valid) {
@@ -669,7 +704,7 @@ export const fractalFragmentShader = /* glsl */ `
 
   void main() {
     vec2 screen = ((gl_FragCoord.xy + uJitter) / uResolution) * 2.0 - 1.0;
-    screen.x *= uResolution.x / uResolution.y;
+    screen.x *= uAspect;
     vec3 rayDirection = normalize(
       uCameraForward + screen.x * uFovTangent * uCameraRight + screen.y * uFovTangent * uCameraUp
     );
@@ -707,6 +742,7 @@ export const fractalFragmentShader = /* glsl */ `
 
     bool hit = false;
     float hitConfidence = 0.0;
+    int invalidEvaluations = 0;
     float orbitTrap = 10.0;
     float bestDistance = 1e20;
     float bestTravel = travel;
@@ -724,7 +760,10 @@ export const fractalFragmentShader = /* glsl */ `
         if (uArbitraryDepth == 1) {
           bool scaledValid;
           distanceEstimate = mapScaledPerturbed(cameraScaled + rayDirection * travel, currentTrap, scaledValid);
-          if (!scaledValid) distanceEstimate = 1e10;
+          if (!scaledValid) {
+            invalidEvaluations += 1;
+            distanceEstimate = 1e10;
+          }
         } else {
           distanceEstimate = mapDeepStable(dfRayPoint(cameraDeep, rayDirection, travel), currentTrap);
         }
@@ -750,6 +789,16 @@ export const fractalFragmentShader = /* glsl */ `
       hit = true;
       travel = bestTravel;
       hitConfidence = 1.0 - smoothstep(hitEpsilon, hitEpsilon * 5.0, bestDistance);
+    }
+
+    if (uDiagnosticMode == 1) {
+      outColor = vec4(
+        invalidEvaluations > 0 ? 1.0 : 0.0,
+        hit ? 1.0 : 0.0,
+        clamp(float(invalidEvaluations) / 8.0, 0.0, 1.0),
+        1.0
+      );
+      return;
     }
 
     vec3 color = background(rayDirection);

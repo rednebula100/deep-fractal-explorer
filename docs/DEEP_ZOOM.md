@@ -112,7 +112,17 @@ The single-patch accuracy wall is now replaced by a streamed reference pool:
 - A Pauldelbrot-style orbit-collapse test rejects a patch when the perturbed orbit becomes much smaller than its reference orbit.
 - Once a perturbation is too large for the linear Jacobian approximation, the shader evaluates the nonlinear difference `F(Z + delta) - F(Z) + deltaC`. It never reconstructs the exact deep coordinate as one float32 value.
 
-The current interactive cap is still 320 reference steps, and nonlinear continuations have a 192-operation safety budget. The axis-conditioning gate is deliberately conservative but is not yet a formal interval-arithmetic Hessian proof. Atomic arbitrary-precision pan rebasing and feedback-driven placement of references at measured glitch pixels remain the next gates before claiming unrestricted correctness at every location.
+## Adaptive feedback and atomic-pan milestone
+
+The fixed corner pool and disabled deep pan have now been replaced:
+
+- Right-drag moves the arbitrary-depth camera immediately in normalized local coordinates. Wheel and Dive scale the local offset inversely, preserving the same absolute Decimal center until a replacement reference is ready.
+- Reference builds carry a camera revision. A worker result is committed atomically only if no later pan, zoom, or orbit changed the view; stale work is discarded and rescheduled without jumping the camera.
+- A dedicated 9×5 RGBA8 GPU pass records rays for which perturbation, nonlinear continuation, and orbit-quality checks all failed. The strongest and most spatially separated failed samples become the next boundary-reference rays.
+- The diagnostic pass runs again after each accepted secondary reference. This directs later work at unresolved glitches instead of spending all four references on fixed corners.
+- A failed nearest orbit retries the next two closest references. This turns critical-orbit conditioning from an all-or-nothing visual hole into a selective fallback cost paid only by already-invalid samples.
+
+The current interactive cap is still 320 reference steps, and nonlinear continuations have a 192-operation safety budget. The axis-conditioning gate is deliberately conservative but is not yet a formal interval-arithmetic Hessian proof. References still store orbit positions and Jacobians through split float32 texture components, so this milestone greatly reduces visible failure regions but does not prove unrestricted correctness at every location.
 
 ## Research sources
 
@@ -121,6 +131,8 @@ The current interactive cap is still 320 reference steps, and nonlinear continua
 - [Claude Heiland-Allen, deep zoom rescaling, glitch detection, and series practice](https://www.mathr.co.uk/blog/2021-05-14_deep_zoom_theory_and_practice.html)
 - [Claude Heiland-Allen, rebasing and non-conformal BLA construction](https://www.mathr.co.uk/web/deep-zoom.html)
 - [Claude Heiland-Allen, multi-reference perturbation glitch study](https://mathr.co.uk/blog/2014-03-31_perturbation_glitches.html)
+- [Kalles Fraktaler manual, automatic glitch correction and reference selection](https://mathr.co.uk/kf/manual.html)
+- [Claude Heiland-Allen, rebasing, critical orbits, and multiple references](https://www.mathr.co.uk/blog/2022-02-21_deep_zoom_theory_and_practice_again.html)
 - [Distance Estimation for Hybrid Escape Time Fractals](https://mathr.co.uk/tmp/hybrid-de.pdf)
 - [GLSL ES specification: `highp` is IEEE-754 single precision](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.html)
 - [decimal.js arbitrary-precision API and independent precision contexts](https://mikemcl.github.io/decimal.js/)

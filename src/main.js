@@ -42,13 +42,6 @@ let referenceBuildId = 0;
 let referenceTileBuildId = 0;
 let lastReferenceDepthDigits = 0;
 
-const REFERENCE_TILE_OFFSETS = Object.freeze([
-  [-1.15, -0.65],
-  [1.15, -0.65],
-  [-1.15, 0.65],
-  [1.15, 0.65],
-]);
-
 function showError(error) {
   errorMessage.textContent = error instanceof Error ? error.message : String(error);
   errorPanel.hidden = false;
@@ -89,7 +82,9 @@ function frame(timestamp) {
     if (controller.deepZoomActive && !controller.interacting) {
       const depthDigits = Math.floor(controller.getDepthDigits());
       const referenceButton = document.querySelector('#referenceBtn');
-      if (Math.abs(depthDigits - lastReferenceDepthDigits) >= 2 && !referenceButton.disabled) {
+      if (controller.needsDeepReferenceRebase() && !referenceButton.disabled) {
+        void buildReference({ automatic: true, rollbackOnFailure: false });
+      } else if (Math.abs(depthDigits - lastReferenceDepthDigits) >= 2 && !referenceButton.disabled) {
         void buildReference({ automatic: true });
       }
     }
@@ -130,11 +125,27 @@ async function buildSecondaryReferences({
   const referenceStatus = document.querySelector('#referenceStatus');
   const localOrigin = controller.getReferenceCenter(precisionDigits);
   const scale = controller.getScaleDecimal(precisionDigits);
-  const direction = controller.getReferenceDirection();
   let totalDurationMs = latestReference?.durationMs ?? 0;
+  const requestedOffsets = [];
 
-  for (const [localX, localY] of REFERENCE_TILE_OFFSETS) {
+  for (let tileIndex = 0; tileIndex < 4; tileIndex += 1) {
     if (buildId !== referenceBuildId || tileBuildId !== referenceTileBuildId) return;
+    let pressure;
+    try {
+      pressure = renderer.findReferencePressure(controller);
+    } catch (error) {
+      referenceStatus.dataset.state = 'error';
+      referenceStatus.textContent = `GPU feedback paused: ${error instanceof Error ? error.message : String(error)}`;
+      return;
+    }
+    const nextOffset = pressure.offsets.find(([candidateX, candidateY]) => (
+      requestedOffsets.every(([previousX, previousY]) => (
+        Math.hypot(candidateX - previousX, candidateY - previousY) > 0.18
+      ))
+    ));
+    if (!nextOffset) return;
+    const [localX, localY] = nextOffset;
+    requestedOffsets.push(nextOffset);
     const center = controller.getReferenceTileSeed(localX, localY, precisionDigits);
     try {
       const reference = await referenceTileClient.compute({
@@ -146,7 +157,7 @@ async function buildSecondaryReferences({
         includeJacobians: true,
         jacobianPrecision: 'float64',
         refineSurface: {
-          direction,
+          direction: controller.getReferenceTileDirection(localX, localY),
           scale,
           iterations: 64,
           refinementBits: depthDigits < 10 ? 18 : 12,
@@ -159,7 +170,7 @@ async function buildSecondaryReferences({
       totalDurationMs += reference.durationMs;
       renderer.setReferenceOrbitSet(referencePool);
       referenceStatus.dataset.state = 'success';
-      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · ${referenceIterations} Jacobians each · ${totalDurationMs.toFixed(1)} ms total`;
+      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${referenceIterations} Jacobians each · ${totalDurationMs.toFixed(1)} ms total`;
       invalidate(false);
     } catch (error) {
       if (error?.name === 'AbortError') return;
@@ -172,7 +183,7 @@ async function buildSecondaryReferences({
   }
 }
 
-async function buildReference({ automatic = false } = {}) {
+async function buildReference({ automatic = false, rollbackOnFailure = automatic } = {}) {
   const digitsSlider = document.querySelector('#digitsSlider');
   const referenceButton = document.querySelector('#referenceBtn');
   const referenceStatus = document.querySelector('#referenceStatus');
@@ -197,6 +208,7 @@ async function buildReference({ automatic = false } = {}) {
     ? Math.min(320, Math.max(64, settings.orbitIterations, 48 + Math.ceil(depthDigits * 1.1)))
     : settings.orbitIterations;
   const referenceCenter = controller.getReferenceCenter(precisionDigits);
+  const navigationRevision = controller.getDeepNavigationRevision();
   referenceButton.disabled = true;
   if (automatic) diveButton.disabled = true;
   referenceStatus.dataset.state = 'working';
@@ -224,12 +236,22 @@ async function buildReference({ automatic = false } = {}) {
       } : undefined,
     });
     if (buildId !== referenceBuildId) return;
+    if (navigationRevision !== controller.getDeepNavigationRevision()) {
+      referenceStatus.dataset.state = 'working';
+      referenceStatus.textContent = 'View moved during reference computation; scheduling a fresh anchor.';
+      invalidate(false);
+      return;
+    }
     if (reference.refinement && (!reference.refinement.bracketed || reference.escaped)) {
-      if (automatic) controller.rollbackDeepDive();
+      if (rollbackOnFailure) controller.rollbackDeepDive();
+      else controller.cancelDeepPanRebaseRequest();
       referenceStatus.dataset.state = 'error';
-      referenceStatus.textContent = reference.refinement.bracketed
-        ? 'Boundary reference escaped after interior bias; the last deep step was rolled back.'
-        : 'Boundary lock was lost; the last deep step was rolled back.';
+      const failure = reference.refinement.bracketed
+        ? 'Boundary reference escaped after interior bias.'
+        : 'Boundary lock was lost.';
+      referenceStatus.textContent = rollbackOnFailure
+        ? `${failure} The last deep step was rolled back.`
+        : `${failure} The current view was preserved.`;
       return;
     }
     latestReference = reference;
@@ -260,9 +282,12 @@ async function buildReference({ automatic = false } = {}) {
         referenceIterations,
         depthDigits,
       });
+    } else if (reference.singularSteps && !rollbackOnFailure) {
+      controller.cancelDeepPanRebaseRequest();
     }
   } catch (error) {
     if (buildId === referenceBuildId && error?.name !== 'AbortError') {
+      if (!rollbackOnFailure) controller.cancelDeepPanRebaseRequest();
       referenceStatus.dataset.state = 'error';
       referenceStatus.textContent = error instanceof Error ? error.message : String(error);
     }
