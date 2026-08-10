@@ -1,0 +1,387 @@
+export const fullscreenVertexShader = /* glsl */ `
+  precision highp float;
+  out vec2 vUv;
+
+  void main() {
+    vUv = position.xy * 0.5 + 0.5;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+export const displayFragmentShader = /* glsl */ `
+  precision highp float;
+  uniform sampler2D uTexture;
+  in vec2 vUv;
+  out vec4 outColor;
+
+  vec3 aces(vec3 color) {
+    color = max(color, 0.0);
+    return clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), 0.0, 1.0);
+  }
+
+  void main() {
+    vec3 linearColor = texture(uTexture, vUv).rgb;
+    vec3 displayColor = pow(aces(linearColor), vec3(1.0 / 2.2));
+    outColor = vec4(displayColor, 1.0);
+  }
+`;
+
+export const fractalFragmentShader = /* glsl */ `
+  precision highp float;
+  precision highp int;
+
+  uniform sampler2D uPrevious;
+  uniform vec2 uResolution;
+  uniform vec2 uJitter;
+  uniform int uSampleIndex;
+  uniform int uMaxSteps;
+  uniform int uOrbitIterations;
+  uniform int uDeepMode;
+  uniform int uXray;
+  uniform float uTime;
+  uniform float uPower;
+  uniform float uDistortion;
+  uniform float uContrast;
+  uniform float uLightAngle;
+  uniform float uCameraDistance;
+  uniform float uFovTangent;
+  uniform float uPixelWorld;
+  uniform vec3 uCameraPositionHigh;
+  uniform vec3 uCameraPositionLow;
+  uniform vec3 uCameraForward;
+  uniform vec3 uCameraRight;
+  uniform vec3 uCameraUp;
+  uniform vec3 uBaseColor;
+
+  out vec4 outColor;
+
+  const int MAX_RAY_STEPS = 320;
+  const int MAX_ORBIT_STEPS = 24;
+  const float BAILOUT = 4.0;
+
+  vec2 complexSquare(vec2 value) {
+    return vec2(value.x * value.x - value.y * value.y, 2.0 * value.x * value.y);
+  }
+
+  vec3 powerEight(vec3 value, float radius) {
+    float safeRadius = max(radius, 1e-18);
+    float radial = max(length(value.xz), 1e-18);
+    vec2 theta = vec2(value.y / safeRadius, radial / safeRadius);
+    vec2 phi = vec2(value.z / radial, value.x / radial);
+    theta = complexSquare(complexSquare(complexSquare(theta)));
+    phi = complexSquare(complexSquare(complexSquare(phi)));
+    float radius2 = radius * radius;
+    float radius4 = radius2 * radius2;
+    float radius8 = radius4 * radius4;
+    return radius8 * vec3(theta.y * phi.y, theta.x, theta.y * phi.x);
+  }
+
+  float mapFloat(vec3 point, out float orbitTrap) {
+    vec3 c = vec3(point.x * uDistortion, point.y, point.z / uDistortion);
+    vec3 z = c;
+    float derivative = 1.0;
+    float radius = 0.0;
+    orbitTrap = 10.0;
+
+    for (int index = 0; index < MAX_ORBIT_STEPS; index++) {
+      if (index >= uOrbitIterations) break;
+      radius = length(z);
+      orbitTrap = min(orbitTrap, abs(length(z.xy) - 0.55) + 0.18 * abs(z.z));
+      if (radius > BAILOUT) break;
+      radius = max(radius, 1e-18);
+      float radiusPowerMinusOne = pow(radius, uPower - 1.0);
+      derivative = radiusPowerMinusOne * uPower * derivative + 1.0;
+
+      if (abs(uPower - 8.0) < 0.0005) {
+        z = powerEight(z, radius) + c;
+      } else {
+        float theta = acos(clamp(z.y / radius, -1.0, 1.0)) * uPower;
+        float phi = atan(z.x, z.z) * uPower;
+        float radiusPower = radiusPowerMinusOne * radius;
+        float sineTheta = sin(theta);
+        z = radiusPower * vec3(sineTheta * sin(phi), cos(theta), sineTheta * cos(phi)) + c;
+      }
+    }
+
+    return 0.5 * log(max(radius, 1e-18)) * radius / max(derivative, 1e-18) / max(uDistortion, 1.0 / uDistortion);
+  }
+
+  struct DoubleFloat { float high; float low; };
+  struct DoubleVector3 { DoubleFloat x; DoubleFloat y; DoubleFloat z; };
+
+  DoubleFloat df(float value) { return DoubleFloat(value, 0.0); }
+
+  DoubleFloat dfNormalize(float high, float low) {
+    float sum = high + low;
+    return DoubleFloat(sum, low - (sum - high));
+  }
+
+  DoubleFloat dfAdd(DoubleFloat a, DoubleFloat b) {
+    float sum = a.high + b.high;
+    float virtualB = sum - a.high;
+    float error = (a.high - (sum - virtualB)) + (b.high - virtualB) + a.low + b.low;
+    return dfNormalize(sum, error);
+  }
+
+  DoubleFloat dfNegate(DoubleFloat value) { return DoubleFloat(-value.high, -value.low); }
+  DoubleFloat dfSubtract(DoubleFloat a, DoubleFloat b) { return dfAdd(a, dfNegate(b)); }
+
+  vec2 splitProductPart(float value) {
+    float scaled = value * 4097.0;
+    float high = scaled - (scaled - value);
+    return vec2(high, value - high);
+  }
+
+  DoubleFloat dfMultiply(DoubleFloat a, DoubleFloat b) {
+    float product = a.high * b.high;
+    vec2 splitA = splitProductPart(a.high);
+    vec2 splitB = splitProductPart(b.high);
+    float error = ((splitA.x * splitB.x - product) + splitA.x * splitB.y + splitA.y * splitB.x)
+      + splitA.y * splitB.y + a.high * b.low + a.low * b.high + a.low * b.low;
+    return dfNormalize(product, error);
+  }
+
+  DoubleFloat dfScale(DoubleFloat value, float scale) { return dfMultiply(value, df(scale)); }
+
+  DoubleFloat dfDivide(DoubleFloat numerator, DoubleFloat denominator) {
+    float first = numerator.high / denominator.high;
+    DoubleFloat remainder = dfSubtract(numerator, dfMultiply(denominator, df(first)));
+    float second = (remainder.high + remainder.low) / denominator.high;
+    return dfAdd(df(first), df(second));
+  }
+
+  DoubleFloat dfSqrt(DoubleFloat value) {
+    float first = sqrt(max(value.high + value.low, 1e-30));
+    DoubleFloat estimate = df(first);
+    DoubleFloat error = dfSubtract(value, dfMultiply(estimate, estimate));
+    return dfAdd(estimate, dfDivide(error, dfScale(estimate, 2.0)));
+  }
+
+  float dfValue(DoubleFloat value) { return value.high + value.low; }
+  DoubleFloat dfSquare(DoubleFloat value) { return dfMultiply(value, value); }
+
+  DoubleFloat dfDot(DoubleVector3 value) {
+    return dfAdd(dfAdd(dfSquare(value.x), dfSquare(value.y)), dfSquare(value.z));
+  }
+
+  DoubleVector3 dfAddVector(DoubleVector3 a, DoubleVector3 b) {
+    return DoubleVector3(dfAdd(a.x, b.x), dfAdd(a.y, b.y), dfAdd(a.z, b.z));
+  }
+
+  DoubleVector3 dfScaleVector(DoubleVector3 value, DoubleFloat scale) {
+    return DoubleVector3(dfMultiply(value.x, scale), dfMultiply(value.y, scale), dfMultiply(value.z, scale));
+  }
+
+  DoubleVector3 dfRayPoint(DoubleVector3 origin, vec3 direction, float travel) {
+    return DoubleVector3(
+      dfAdd(origin.x, df(direction.x * travel)),
+      dfAdd(origin.y, df(direction.y * travel)),
+      dfAdd(origin.z, df(direction.z * travel))
+    );
+  }
+
+  DoubleVector3 dfOffset(DoubleVector3 point, vec3 offset) {
+    return DoubleVector3(dfAdd(point.x, df(offset.x)), dfAdd(point.y, df(offset.y)), dfAdd(point.z, df(offset.z)));
+  }
+
+  DoubleVector3 dfPowerEight(DoubleVector3 value, DoubleFloat radius) {
+    DoubleFloat radial = dfSqrt(dfAdd(dfSquare(value.x), dfSquare(value.z)));
+    DoubleFloat cosineTheta = dfDivide(value.y, radius);
+    DoubleFloat sineTheta = dfDivide(radial, radius);
+    DoubleFloat cosinePhi = dfDivide(value.z, radial);
+    DoubleFloat sinePhi = dfDivide(value.x, radial);
+
+    for (int squareIndex = 0; squareIndex < 3; squareIndex++) {
+      DoubleFloat nextCosineTheta = dfSubtract(dfSquare(cosineTheta), dfSquare(sineTheta));
+      sineTheta = dfScale(dfMultiply(cosineTheta, sineTheta), 2.0);
+      cosineTheta = nextCosineTheta;
+      DoubleFloat nextCosinePhi = dfSubtract(dfSquare(cosinePhi), dfSquare(sinePhi));
+      sinePhi = dfScale(dfMultiply(cosinePhi, sinePhi), 2.0);
+      cosinePhi = nextCosinePhi;
+    }
+
+    DoubleFloat radius2 = dfSquare(radius);
+    DoubleFloat radius4 = dfSquare(radius2);
+    DoubleFloat radius8 = dfSquare(radius4);
+    return DoubleVector3(
+      dfMultiply(radius8, dfMultiply(sineTheta, sinePhi)),
+      dfMultiply(radius8, cosineTheta),
+      dfMultiply(radius8, dfMultiply(sineTheta, cosinePhi))
+    );
+  }
+
+  float mapDeep(DoubleVector3 point, out float orbitTrap) {
+    DoubleVector3 c = DoubleVector3(
+      dfScale(point.x, uDistortion),
+      point.y,
+      dfScale(point.z, 1.0 / uDistortion)
+    );
+    DoubleVector3 z = c;
+    float derivative = 1.0;
+    float radiusFloat = 0.0;
+    orbitTrap = 10.0;
+
+    for (int index = 0; index < MAX_ORBIT_STEPS; index++) {
+      if (index >= uOrbitIterations) break;
+      DoubleFloat radius = dfSqrt(dfDot(z));
+      radiusFloat = max(dfValue(radius), 1e-18);
+      float orbitRadius = length(vec2(dfValue(z.x), dfValue(z.y)));
+      orbitTrap = min(orbitTrap, abs(orbitRadius - 0.55) + 0.18 * abs(dfValue(z.z)));
+      if (radiusFloat > BAILOUT) break;
+      float radius7 = pow(radiusFloat, 7.0);
+      derivative = radius7 * 8.0 * derivative + 1.0;
+      z = dfAddVector(dfPowerEight(z, radius), c);
+    }
+
+    return 0.5 * log(max(radiusFloat, 1e-18)) * radiusFloat / max(derivative, 1e-18) / max(uDistortion, 1.0 / uDistortion);
+  }
+
+  vec2 sphereBounds(vec3 origin, vec3 direction, float radius) {
+    float projection = dot(origin, direction);
+    float discriminant = projection * projection - dot(origin, origin) + radius * radius;
+    if (discriminant < 0.0) return vec2(-1.0);
+    float root = sqrt(discriminant);
+    return vec2(max(-projection - root, 0.0), -projection + root);
+  }
+
+  vec3 normalFloat(vec3 point, float epsilon) {
+    const vec3 k1 = vec3(1.0, -1.0, -1.0);
+    const vec3 k2 = vec3(-1.0, -1.0, 1.0);
+    const vec3 k3 = vec3(-1.0, 1.0, -1.0);
+    const vec3 k4 = vec3(1.0, 1.0, 1.0);
+    float trap;
+    return normalize(
+      k1 * mapFloat(point + k1 * epsilon, trap) +
+      k2 * mapFloat(point + k2 * epsilon, trap) +
+      k3 * mapFloat(point + k3 * epsilon, trap) +
+      k4 * mapFloat(point + k4 * epsilon, trap)
+    );
+  }
+
+  vec3 normalDeep(DoubleVector3 point, float epsilon) {
+    const vec3 k1 = vec3(1.0, -1.0, -1.0);
+    const vec3 k2 = vec3(-1.0, -1.0, 1.0);
+    const vec3 k3 = vec3(-1.0, 1.0, -1.0);
+    const vec3 k4 = vec3(1.0, 1.0, 1.0);
+    float trap;
+    return normalize(
+      k1 * mapDeep(dfOffset(point, k1 * epsilon), trap) +
+      k2 * mapDeep(dfOffset(point, k2 * epsilon), trap) +
+      k3 * mapDeep(dfOffset(point, k3 * epsilon), trap) +
+      k4 * mapDeep(dfOffset(point, k4 * epsilon), trap)
+    );
+  }
+
+  vec3 background(vec3 direction) {
+    float horizon = pow(max(0.0, 1.0 - abs(direction.y)), 4.0);
+    float glow = pow(max(0.0, dot(direction, normalize(vec3(-0.25, 0.32, -1.0)))), 18.0);
+    vec3 base = mix(vec3(0.003, 0.005, 0.014), vec3(0.022, 0.032, 0.075), horizon);
+    return base + glow * vec3(0.08, 0.12, 0.2);
+  }
+
+  vec3 surfaceColor(vec3 normal, vec3 rayDirection, float orbitTrap, float travel) {
+    vec3 lightDirection = normalize(vec3(cos(uLightAngle), 0.55, sin(uLightAngle)));
+    float diffuse = max(dot(normal, lightDirection), 0.0);
+    float halfLambert = dot(normal, lightDirection) * 0.5 + 0.5;
+    float rim = pow(1.0 - max(dot(normal, -rayDirection), 0.0), 3.0);
+    vec3 halfDirection = normalize(lightDirection - rayDirection);
+    float specular = pow(max(dot(normal, halfDirection), 0.0), 52.0);
+    float orbit = exp(-orbitTrap * (5.0 + uContrast * 6.0));
+    vec3 secondary = uBaseColor.bgr * vec3(0.72, 0.92, 1.18);
+    vec3 albedo = mix(uBaseColor * 0.34, uBaseColor, halfLambert);
+    albedo = mix(albedo, secondary, clamp(orbit * uContrast, 0.0, 0.75));
+    float distanceFog = 1.0 - exp(-travel * 0.065);
+    vec3 lit = albedo * (0.16 + 0.92 * diffuse) + rim * uBaseColor * 0.42 + specular * vec3(1.2);
+    return mix(lit, background(rayDirection), distanceFog * 0.24);
+  }
+
+  void main() {
+    vec2 screen = ((gl_FragCoord.xy + uJitter) / uResolution) * 2.0 - 1.0;
+    screen.x *= uResolution.x / uResolution.y;
+    vec3 rayDirection = normalize(
+      uCameraForward + screen.x * uFovTangent * uCameraRight + screen.y * uFovTangent * uCameraUp
+    );
+    vec3 cameraFloat = uCameraPositionHigh + uCameraPositionLow;
+    DoubleVector3 cameraDeep = DoubleVector3(
+      DoubleFloat(uCameraPositionHigh.x, uCameraPositionLow.x),
+      DoubleFloat(uCameraPositionHigh.y, uCameraPositionLow.y),
+      DoubleFloat(uCameraPositionHigh.z, uCameraPositionLow.z)
+    );
+
+    float travel = 0.0;
+    float travelLimit = max(5.0, uCameraDistance * 5.0);
+    if (uDeepMode == 0) {
+      vec2 bounds = sphereBounds(cameraFloat, rayDirection, 1.65);
+      if (bounds.x >= 0.0) {
+        travel = bounds.x;
+        travelLimit = bounds.y;
+      } else {
+        travelLimit = -1.0;
+      }
+    } else {
+      travelLimit = max(uCameraDistance * 14.0, uPixelWorld * 20.0);
+    }
+
+    bool hit = false;
+    float hitConfidence = 0.0;
+    float orbitTrap = 10.0;
+    float bestDistance = 1e20;
+    float bestTravel = travel;
+    float hitEpsilon = max(uPixelWorld * (uDeepMode == 1 ? 2.2 : 0.38), uDeepMode == 1 ? 3e-13 : 1.6e-7);
+
+    for (int step = 0; step < MAX_RAY_STEPS; step++) {
+      if (step >= uMaxSteps || travel > travelLimit) break;
+      float currentTrap;
+      float distanceEstimate;
+      if (uDeepMode == 1) {
+        distanceEstimate = mapDeep(dfRayPoint(cameraDeep, rayDirection, travel), currentTrap);
+      } else {
+        distanceEstimate = mapFloat(cameraFloat + rayDirection * travel, currentTrap);
+      }
+      float absoluteDistance = abs(distanceEstimate);
+      if (absoluteDistance < bestDistance) {
+        bestDistance = absoluteDistance;
+        bestTravel = travel;
+        orbitTrap = currentTrap;
+      }
+      if (absoluteDistance < hitEpsilon) {
+        hit = true;
+        hitConfidence = 1.0;
+        break;
+      }
+      float marchSafety = uDeepMode == 1 ? 0.52 : 0.72;
+      travel += max(absoluteDistance * marchSafety, hitEpsilon * 0.38);
+    }
+
+    if (!hit && bestDistance < hitEpsilon * 5.0) {
+      hit = true;
+      travel = bestTravel;
+      hitConfidence = 1.0 - smoothstep(hitEpsilon, hitEpsilon * 5.0, bestDistance);
+    }
+
+    vec3 color = background(rayDirection);
+    if (hit) {
+      float normalEpsilon = max(hitEpsilon * 1.8, uPixelWorld * 0.72);
+      vec3 normal;
+      if (uDeepMode == 1) {
+        normal = normalDeep(dfRayPoint(cameraDeep, rayDirection, travel), normalEpsilon);
+      } else {
+        normal = normalFloat(cameraFloat + rayDirection * travel, normalEpsilon);
+      }
+      vec3 shaded = surfaceColor(normal, rayDirection, orbitTrap, travel);
+      color = mix(color, shaded, max(hitConfidence, 0.22));
+    } else if (uDeepMode == 1 && bestDistance < uPixelWorld * 12.0) {
+      float nearSurface = exp(-bestDistance / max(uPixelWorld * 5.0, 1e-14));
+      color += nearSurface * uBaseColor * 0.18;
+    } else if (uXray == 1 && bestDistance < 0.08) {
+      float trace = exp(-bestDistance * 90.0);
+      color += trace * uBaseColor * (0.12 + 0.28 * uContrast);
+    }
+
+    if (uSampleIndex > 0) {
+      vec3 previous = texelFetch(uPrevious, ivec2(gl_FragCoord.xy), 0).rgb;
+      color = mix(previous, color, 1.0 / float(uSampleIndex + 1));
+    }
+    outColor = vec4(color, 1.0);
+  }
+`;

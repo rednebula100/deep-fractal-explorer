@@ -1,114 +1,90 @@
-<!DOCTYPE html>
-<html lang="ko">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Deep Fractal Explorer - Final</title>
-    <style>
-        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
-        #ui-left, #ui-right {
-            position: absolute; top: 20px; z-index: 10;
-            display: flex; flex-direction: column; gap: 10px; width: 260px;
-        }
-        #ui-left { left: 20px; }
-        #ui-right { right: 20px; }
-        
-        .control-group {
-            background: rgba(0, 0, 0, 0.8); backdrop-filter: blur(10px);
-            padding: 15px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.15);
-            color: white;
-        }
-        button {
-            background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.3);
-            color: white; padding: 10px; cursor: pointer; border-radius: 6px;
-            transition: 0.2s; width: 100%; text-transform: uppercase; font-weight: bold;
-            margin-bottom: 5px;
-        }
-        button:hover { background: rgba(255, 255, 255, 0.25); }
-        .slider-box { margin-top: 10px; }
-        .slider-box label { font-size: 11px; opacity: 0.8; display: flex; justify-content: space-between; align-items: center; }
-        input[type=range] { width: 100%; margin-top: 8px; cursor: pointer; accent-color: #fff; }
-        input[type=number] { 
-            background: rgba(255,255,255,0.1); border: 1px solid #555; color: white; 
-            padding: 2px 5px; border-radius: 4px; width: 50px; font-size: 11px;
-        }
-        p { font-size: 10px; color: #888; margin-top: 8px; }
-    </style>
-</head>
-<body>
-    <div id="ui-left">
-        <div class="control-group">
-            <label style="font-size: 12px; font-weight: bold; color: #aaa;">FRACTAL ENGINE</label>
-            <button id="refreshBtn" style="margin-top:10px;">Randomize All</button>
-            
-            <div class="slider-box">
-                <label>Power <input type="number" id="powerNum" step="0.1" value="8.0"></label>
-                <input type="range" id="powerSlider" min="2.0" max="16.0" step="0.001" value="8.0">
-            </div>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070913" />
+    <meta name="description" content="A calm, high-performance Mandelbulb explorer with progressive rendering and deep-zoom precision." />
+    <title>Deep Fractal Explorer</title>
+  </head>
+  <body>
+    <canvas id="fractal-canvas" aria-label="Real-time 3D Mandelbulb"></canvas>
 
-            <div class="slider-box">
-                <label>Base Color <input type="color" id="colorPicker" value="#80ccff"></label>
-            </div>
+    <header class="topbar glass">
+      <div>
+        <p class="eyebrow">MANDELBULB / POWER 8</p>
+        <h1>Deep Fractal Explorer</h1>
+      </div>
+      <div class="topbar-actions">
+        <span id="qualityBadge" class="badge">Warming up</span>
+        <button id="toggleUiBtn" class="icon-button" type="button" aria-label="Toggle controls">UI</button>
+      </div>
+    </header>
 
-            <div class="slider-box">
-                <label>Shape Detail (X) <span id="paramXVal">1.200</span></label>
-                <input type="range" id="paramXSlider" min="0.5" max="3.0" step="0.001" value="1.2">
-            </div>
-            <div class="slider-box">
-                <label>Color Contrast (Y) <span id="paramYVal">0.500</span></label>
-                <input type="range" id="paramYSlider" min="0.0" max="2.0" step="0.001" value="0.5">
-            </div>
-            <div class="slider-box">
-                <label>Distortion (Z) <span id="paramZVal">1.000</span></label>
-                <input type="range" id="paramZSlider" min="0.1" max="5.0" step="0.001" value="1.0">
-            </div>
-        </div>
+    <main id="controlUi" class="control-layout">
+      <aside class="panel panel-left glass" aria-label="Fractal settings">
+        <section>
+          <div class="section-heading">
+            <div><p class="eyebrow">FORM</p><h2>Fractal</h2></div>
+            <button id="randomizeBtn" class="small-button" type="button">Randomize</button>
+          </div>
+          <label class="control-row" for="powerSlider"><span>Power</span><output id="powerValue">8.00</output></label>
+          <input id="powerSlider" type="range" min="2" max="16" step="0.01" value="8" />
+          <label class="control-row" for="detailSlider"><span>Orbit detail</span><output id="detailValue">16</output></label>
+          <input id="detailSlider" type="range" min="8" max="24" step="1" value="16" />
+          <label class="control-row" for="distortionSlider"><span>Distortion</span><output id="distortionValue">1.00</output></label>
+          <input id="distortionSlider" type="range" min="0.65" max="1.35" step="0.005" value="1" />
+        </section>
 
-        <div style="background: rgba(0,0,0,0.5); padding: 10px; border-radius: 8px;">
-            <p style="color: #ddd; margin: 0; line-height: 1.6;">
-                🖱️ 우클릭: 이동 / 휠: 줌<br>
-                ⌨️ Space: 랜덤 / R: 리셋 / S: 고화질 렌더 / X: X-Ray
-            </p>
-        </div>
+        <section>
+          <p class="eyebrow">LIGHT</p><h2>Atmosphere</h2>
+          <label class="control-row color-row" for="colorPicker"><span>Base color</span><input id="colorPicker" type="color" value="#78c7ff" /></label>
+          <label class="control-row" for="contrastSlider"><span>Orbit contrast</span><output id="contrastValue">0.70</output></label>
+          <input id="contrastSlider" type="range" min="0" max="2" step="0.01" value="0.7" />
+          <label class="control-row" for="lightSlider"><span>Sun angle</span><output id="lightValue">0.80</output></label>
+          <input id="lightSlider" type="range" min="0" max="6.283" step="0.01" value="0.8" />
+        </section>
+      </aside>
+
+      <aside class="panel panel-right glass" aria-label="Render settings">
+        <section>
+          <p class="eyebrow">MOTION</p><h2>Journey</h2>
+          <div class="button-grid">
+            <button id="autoPilotBtn" type="button" aria-pressed="false">Auto-pilot</button>
+            <button id="colorAnimBtn" type="button" aria-pressed="false">Color drift</button>
+            <button id="xrayBtn" type="button" aria-pressed="false">X-Ray</button>
+            <button id="resetBtn" type="button">Reset view</button>
+            <button id="diveBtn" class="dive-button" type="button">Dive ×10</button>
+          </div>
+        </section>
+
+        <section>
+          <div class="section-heading">
+            <div><p class="eyebrow">QUALITY</p><h2>Adaptive render</h2></div>
+            <label class="switch-label"><input id="adaptiveToggle" type="checkbox" checked /><span>Auto</span></label>
+          </div>
+          <label class="control-row" for="stepsSlider"><span>Ray steps</span><output id="stepsValue">180</output></label>
+          <input id="stepsSlider" type="range" min="64" max="320" step="8" value="180" />
+          <label class="control-row" for="samplesSlider"><span>Idle samples</span><output id="samplesValue">24</output></label>
+          <input id="samplesSlider" type="range" min="1" max="64" step="1" value="24" />
+          <label class="control-row" for="resolutionSlider"><span>Render scale</span><output id="resolutionValue">100%</output></label>
+          <input id="resolutionSlider" type="range" min="50" max="125" step="5" value="100" />
+        </section>
+
+        <section class="stats" aria-live="polite">
+          <div><span>Camera distance</span><strong id="zoomValue">4.60e+0</strong></div>
+          <div><span>Frame</span><strong id="frameValue">--</strong></div>
+          <div><span>Samples</span><strong id="sampleValue">0 / 24</strong></div>
+          <div><span>Precision</span><strong id="precisionValue">FP32</strong></div>
+        </section>
+        <button id="screenshotBtn" class="primary-button" type="button">Save current view</button>
+      </aside>
+    </main>
+
+    <div class="hint glass"><span>Drag: orbit</span><span>Right drag: pan</span><span>Wheel: focus + zoom</span><span>R: reset</span><span>H: UI</span></div>
+    <div id="errorPanel" class="error-panel glass" hidden role="alert">
+      <h2>The renderer could not start</h2><p id="errorMessage"></p><button type="button" onclick="location.reload()">Try again</button>
     </div>
-
-    <div id="ui-right">
-        <div class="control-group">
-            <button id="xrayBtn" style="background: rgba(0, 188, 212, 0.3);">X-Ray Mode: OFF</button>
-            <button id="lockBtn">Center Lock: OFF</button>
-            <button id="autoPilotBtn" style="background: rgba(33, 150, 243, 0.3);">Auto-Pilot: OFF</button>
-            <button id="colorAnimBtn" style="background: rgba(156, 39, 176, 0.3);">Color Anim: OFF</button>
-            <button id="screenshotBtn" style="background: rgba(255, 193, 7, 0.3);">Save Screenshot</button>
-        </div>
-
-        <div class="control-group">
-            <label style="font-size: 12px; font-weight: bold; color: #aaa;">VISUALS</label>
-            <div class="slider-box">
-                <label>Smoothness <span id="noiseVal">0.001</span></label>
-                <input type="range" id="noiseSlider" min="0.0001" max="0.01" step="0.0001" value="0.001">
-            </div>
-            <div class="slider-box">
-                <label>Sun Direction <span id="lightVal">0.8</span></label>
-                <input type="range" id="lightSlider" min="0" max="6.28" step="0.1" value="0.8">
-            </div>
-        </div>
-
-        <div class="control-group">
-            <button id="renderBtn" style="background: rgba(76, 175, 80, 0.3);">High-Res Render</button>
-            <div class="slider-box">
-                <label>AA Quality <span id="aaVal">2x2</span></label>
-                <input type="range" id="aaSlider" min="1" max="4" value="2">
-            </div>
-            <div class="slider-box">
-                <label>Ray Steps <span id="stepsVal">200</span></label>
-                <input type="range" id="stepsSlider" min="40" max="500" value="200">
-            </div>
-        </div>
-    </div>
-
-    <script type="importmap">
-        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
-    </script>
-    <script type="module" src="sketch.js"></script>
-</body>
+    <script type="module" src="/src/main.js"></script>
+  </body>
 </html>
