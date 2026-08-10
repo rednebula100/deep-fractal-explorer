@@ -6,6 +6,9 @@ import {
   createDecimalType,
   powerEightDecimal,
   powerEightWithJacobian,
+  powerEightWithJacobianNumber,
+  refineReferenceCenter,
+  refineReferenceCenterNumber,
 } from './mandelbulbReference.js';
 
 describe('arbitrary-precision Mandelbulb foundation', () => {
@@ -102,5 +105,55 @@ describe('arbitrary-precision Mandelbulb foundation', () => {
       maximumRelativeError = DecimalType.max(maximumRelativeError, relativeError);
     }
     expect(maximumRelativeError.lessThan('2e-14')).toBe(true);
+  });
+
+  it('builds the GPU Jacobian in float64 without repeating Decimal dual arithmetic', () => {
+    const DecimalType = createDecimalType(120);
+    const point = ['0.23', '-0.31', '0.17'].map((value) => new DecimalType(value));
+    const decimalEvaluation = powerEightWithJacobian(point, DecimalType);
+    const numericEvaluation = powerEightWithJacobianNumber(point);
+    for (let index = 0; index < 9; index += 1) {
+      const expected = decimalEvaluation.jacobian[index].toNumber();
+      expect(numericEvaluation.jacobian[index]).toBeCloseTo(expected, 12);
+    }
+    const reference = computeReferenceOrbit({
+      center: { x: '-0.18', y: '0.42', z: '0.11' },
+      precisionDigits: 120,
+      iterations: 12,
+      jacobianPrecision: 'float64',
+    });
+    expect(reference.jacobianPrecision).toBe('float64');
+  });
+
+  it('refines a view-ray bracket onto the non-escaping side of the boundary', () => {
+    const refinement = refineReferenceCenter({
+      center: { x: '1', y: '0.1', z: '0.05' },
+      direction: { x: '-1', y: '0', z: '0' },
+      scale: '0.2',
+      precisionDigits: 100,
+      iterations: 24,
+      refinementBits: 28,
+    });
+    expect(refinement.bracketed).toBe(true);
+    const reference = computeReferenceOrbit({
+      center: refinement.center,
+      precisionDigits: 100,
+      iterations: 24,
+      includeJacobians: false,
+    });
+    expect(reference.escaped).toBe(false);
+    expect(reference.steps).toBe(24);
+  });
+
+  it('uses a fast float64 boundary pass while the view scale is still representable', () => {
+    const refinement = refineReferenceCenterNumber({
+      center: { x: '1', y: '0.1', z: '0.05' },
+      direction: { x: '-1', y: '0', z: '0' },
+      scale: '0.2',
+      iterations: 24,
+      refinementBits: 20,
+    });
+    expect(refinement.bracketed).toBe(true);
+    expect(refinement.arithmetic).toBe('float64');
   });
 });

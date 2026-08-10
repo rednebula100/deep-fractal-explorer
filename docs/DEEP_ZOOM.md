@@ -87,10 +87,26 @@ Unlike the quadratic 2D Mandelbrot recurrence, the omitted nonlinear term is not
 
 The first GPU prototype now exercises that recurrence, but it is still a `P-DF48` bridge rather than arbitrary-depth rendering: GPU deltas and Jacobians are float-based, the current camera anchor originates from a binary64 surface hit, and automatic rebasing keeps only one local reference. The next gate is an exponent-scaled delta representation plus multi-reference tiles.
 
+## P-XR extended-range milestone
+
+The next gate is now implemented as `P-XR`:
+
+- Camera scale is a normalized hardware mantissa plus a separate base-2 exponent, and remains non-zero beyond `1e-500`.
+- Camera anchors remain Decimal strings. A worker brackets the center-ray boundary and selects a slightly interior, non-escaping reference instead of trusting the approximate binary64 hit.
+- GPU orbit deltas use the same mantissa/exponent separation. Matrix products and additions align exponents explicitly instead of underflowing to zero.
+- Distance-estimator derivatives also carry a separate exponent, and the shader divides distance by camera scale in log space before ray marching in normalized local units.
+- Eight Jacobian steps are pre-composed as affine blocks. A conservative prefix-norm bound allows a block only while every omitted delta remains far below the reference radius.
+- When a delta becomes large enough to be representable normally, the shader promotes it into a full nonlinear float orbit rather than continuing the first-order recurrence outside its useful region.
+- CPU tests retain and propagate a `1e-500` delta and agree with a 620-digit Decimal matrix oracle to within `2e-15` relative error.
+
+This removes the old coordinate-range wall, but it does not make the renderer mathematically infinite. The current interactive cap is 320 orbit steps and one reference patch. The renderer rolls back a Dive when boundary locking fails instead of displaying a fake zoom. Multi-reference tiles, a nonlinear remainder bound, and arbitrary-precision pan rebasing remain required before claiming unrestricted correctness at every location.
+
 ## Research sources
 
 - [Daniel White's original Mandelbulb account and deep-zoom examples](https://www.skytopia.com/project/fractal/mandelbulb.html)
 - [Claude Heiland-Allen, perturbation chapter and reference-orbit method](https://mathr.co.uk/mandelbrot/book-draft-2014-03-13-web.pdf)
+- [Claude Heiland-Allen, deep zoom rescaling, glitch detection, and series practice](https://www.mathr.co.uk/blog/2021-05-14_deep_zoom_theory_and_practice.html)
+- [Distance Estimation for Hybrid Escape Time Fractals](https://mathr.co.uk/tmp/hybrid-de.pdf)
 - [GLSL ES specification: `highp` is IEEE-754 single precision](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.html)
 - [decimal.js arbitrary-precision API and independent precision contexts](https://mikemcl.github.io/decimal.js/)
 - [Web Worker transferable object semantics](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects)

@@ -17,6 +17,25 @@ describe('GPU reference texture packing', () => {
     expect(packed.jacobianRows[0]).toBeCloseTo(reference.jacobians[0], 5);
     expect(packed.jacobianRows[1]).toBeCloseTo(reference.jacobians[1], 5);
     expect(packed.jacobianRows[2]).toBeCloseTo(reference.jacobians[2], 5);
+    expect(packed.positionsHigh[3]).toBeCloseTo(reference.radii[0], 6);
+    expect(packed.blockCount).toBe(1);
+    expect(packed.blockSize).toBe(8);
+    expect(packed.blockData.length).toBe(packed.blockWidth * 4);
+  });
+
+  it('packs eight-step affine transforms for safe deep-orbit skipping', () => {
+    const reference = computeReferenceOrbit({
+      center: { x: '-0.18', y: '0.42', z: '0.11' },
+      precisionDigits: 100,
+      iterations: 17,
+      jacobianPrecision: 'float64',
+    });
+    const packed = packReferenceOrbit(reference);
+    expect(packed.blockCount).toBe(Math.ceil(reference.steps / 8));
+    expect(packed.blockData[24]).toBe(8);
+    expect(Number.isFinite(packed.blockData[25])).toBe(true);
+    expect(Number.isFinite(packed.blockData[26])).toBe(true);
+    expect(Number.isFinite(packed.blockData[27])).toBe(true);
   });
 
   it('reconstructs reference components more accurately than one float', () => {

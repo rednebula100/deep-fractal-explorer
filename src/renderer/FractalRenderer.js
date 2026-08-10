@@ -68,6 +68,7 @@ export class FractalRenderer {
     this.averageFrameMs = 16;
     this.exporting = false;
     this.deepMode = false;
+    this.arbitraryDepth = false;
     this.frameType = this.renderer.extensions.has('EXT_color_buffer_float') ? THREE.HalfFloatType : THREE.UnsignedByteType;
     this.positionHigh = new THREE.Vector3();
     this.positionLow = new THREE.Vector3();
@@ -78,6 +79,7 @@ export class FractalRenderer {
     this.referencePositionHighTexture = createFloatDataTexture(new Float32Array(4), 1);
     this.referencePositionLowTexture = createFloatDataTexture(new Float32Array(4), 1);
     this.referenceJacobianTexture = createFloatDataTexture(new Float32Array(4), 1);
+    this.referenceBlockTexture = createFloatDataTexture(new Float32Array(4), 1);
 
     this.fractalUniforms = {
       uPrevious: { value: null },
@@ -91,10 +93,16 @@ export class FractalRenderer {
       uHighQuality: { value: 0 },
       uColorAnimation: { value: 0 },
       uPerturbationEnabled: { value: 0 },
+      uArbitraryDepth: { value: 0 },
+      uDeepScaleMantissa: { value: 1 },
+      uDeepScaleExponent: { value: 0 },
+      uDeepCameraOrigin: { value: new THREE.Vector3(0, 0, 1) },
       uReferenceSteps: { value: 0 },
       uReferencePositionsHigh: { value: this.referencePositionHighTexture },
       uReferencePositionsLow: { value: this.referencePositionLowTexture },
       uReferenceJacobians: { value: this.referenceJacobianTexture },
+      uReferenceBlocks: { value: this.referenceBlockTexture },
+      uReferenceBlockCount: { value: 0 },
       uReferenceCenterHigh: { value: this.referenceCenterHigh },
       uReferenceCenterLow: { value: this.referenceCenterLow },
       uTime: { value: 0 },
@@ -155,6 +163,7 @@ export class FractalRenderer {
       ? Math.max(this.settings.renderScale, 1.25)
       : this.settings.renderScale;
     if (this.deepMode) base = Math.min(base, this.settings.highQuality ? 0.85 : 0.68);
+    if (this.arbitraryDepth) base = Math.min(base, this.settings.highQuality ? 0.72 : 0.52);
     return this.interacting && this.settings.adaptive ? base * 0.62 : base;
   }
 
@@ -215,18 +224,23 @@ export class FractalRenderer {
     const positionHigh = createFloatDataTexture(packed.positionsHigh, packed.positionWidth);
     const positionLow = createFloatDataTexture(packed.positionsLow, packed.positionWidth);
     const jacobians = createFloatDataTexture(packed.jacobianRows, packed.jacobianWidth);
+    const blocks = createFloatDataTexture(packed.blockData, packed.blockWidth);
     this.referencePositionHighTexture.dispose();
     this.referencePositionLowTexture.dispose();
     this.referenceJacobianTexture.dispose();
+    this.referenceBlockTexture.dispose();
     this.referencePositionHighTexture = positionHigh;
     this.referencePositionLowTexture = positionLow;
     this.referenceJacobianTexture = jacobians;
+    this.referenceBlockTexture = blocks;
     this.referenceSteps = packed.steps;
     this.referenceCenterHigh.fromArray(packed.centerHigh);
     this.referenceCenterLow.fromArray(packed.centerLow);
     this.fractalUniforms.uReferencePositionsHigh.value = positionHigh;
     this.fractalUniforms.uReferencePositionsLow.value = positionLow;
     this.fractalUniforms.uReferenceJacobians.value = jacobians;
+    this.fractalUniforms.uReferenceBlocks.value = blocks;
+    this.fractalUniforms.uReferenceBlockCount.value = packed.blockCount;
     this.fractalUniforms.uReferenceSteps.value = packed.steps;
     this.invalidate(false);
   }
@@ -234,17 +248,22 @@ export class FractalRenderer {
   clearReferenceOrbit() {
     this.referenceSteps = 0;
     this.fractalUniforms.uReferenceSteps.value = 0;
+    this.fractalUniforms.uReferenceBlockCount.value = 0;
     this.invalidate(false);
   }
 
   render(camera, timeSeconds) {
-    const deepMode = camera.distance < 2.5e-4 && Math.abs(this.settings.power - 8) < 0.0005;
+    const arbitraryDepth = camera.deepZoomActive && Math.abs(this.settings.power - 8) < 0.0005;
+    const deepMode = (arbitraryDepth || camera.distance < 2.5e-4) && Math.abs(this.settings.power - 8) < 0.0005;
     this.deepMode = deepMode;
+    this.arbitraryDepth = arbitraryDepth;
     this.#ensureTargets();
     if (!this.hasWork()) return null;
     const started = performance.now();
     const uniforms = this.fractalUniforms;
     const perturbationActive = this.#canUsePerturbation(deepMode);
+    const scale = camera.getScaleDescriptor();
+    const renderDistance = arbitraryDepth ? 3.2 : camera.distance;
     const tangent = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
     splitVector3(camera.position, this.positionHigh, this.positionLow);
     const [jitterX, jitterY] = sampleJitter(this.sampleIndex);
@@ -252,27 +271,36 @@ export class FractalRenderer {
 
     uniforms.uPrevious.value = this.readTarget.texture;
     uniforms.uSampleIndex.value = this.sampleIndex;
-    const deepStepBudget = this.settings.highQuality ? 176 : 128;
+    const deepStepBudget = arbitraryDepth
+      ? this.settings.highQuality ? 112 : 80
+      : this.settings.highQuality ? 176 : 128;
     const baseStepBudget = deepMode ? Math.min(this.settings.maxSteps, deepStepBudget) : this.settings.maxSteps;
     uniforms.uMaxSteps.value = this.interacting && this.settings.adaptive
       ? Math.max(64, Math.round(baseStepBudget * 0.62))
       : baseStepBudget;
+    const arbitraryOrbitBudget = arbitraryDepth
+      ? Math.min(320, Math.max(64, this.settings.orbitIterations, 48 + Math.ceil(camera.getDepthDigits() * 1.1)))
+      : this.settings.orbitIterations;
     uniforms.uOrbitIterations.value = this.interacting && this.settings.adaptive
-      ? Math.max(8, this.settings.orbitIterations - 3)
-      : this.settings.highQuality ? Math.max(20, this.settings.orbitIterations) : this.settings.orbitIterations;
+      ? Math.max(8, arbitraryOrbitBudget - 3)
+      : this.settings.highQuality ? Math.max(20, arbitraryOrbitBudget) : arbitraryOrbitBudget;
     uniforms.uDeepMode.value = deepMode ? 1 : 0;
     uniforms.uXray.value = this.settings.xray ? 1 : 0;
     uniforms.uHighQuality.value = this.settings.highQuality ? 1 : 0;
     uniforms.uColorAnimation.value = this.settings.colorAnimation ? 1 : 0;
     uniforms.uPerturbationEnabled.value = perturbationActive ? 1 : 0;
+    uniforms.uArbitraryDepth.value = arbitraryDepth ? 1 : 0;
+    uniforms.uDeepScaleMantissa.value = scale.mantissa;
+    uniforms.uDeepScaleExponent.value = scale.exponent2;
+    uniforms.uDeepCameraOrigin.value.copy(camera.deepCameraOrigin).multiplyScalar(renderDistance);
     uniforms.uTime.value = timeSeconds;
     uniforms.uPower.value = this.settings.power;
     uniforms.uDistortion.value = this.settings.distortion;
     uniforms.uContrast.value = this.settings.contrast;
     uniforms.uLightAngle.value = this.settings.lightAngle;
-    uniforms.uCameraDistance.value = camera.distance;
+    uniforms.uCameraDistance.value = renderDistance;
     uniforms.uFovTangent.value = tangent;
-    uniforms.uPixelWorld.value = (2 * camera.distance * tangent) / this.targetHeight;
+    uniforms.uPixelWorld.value = (2 * renderDistance * tangent) / this.targetHeight;
     uniforms.uCameraForward.value.copy(camera.forward);
     uniforms.uCameraRight.value.copy(camera.right);
     uniforms.uCameraUp.value.copy(camera.up);
@@ -303,7 +331,7 @@ export class FractalRenderer {
         : deepMode
           ? Math.min(this.settings.highQuality ? 8 : 4, this.settings.idleSamples)
           : this.settings.highQuality ? Math.max(this.settings.idleSamples, 64) : this.settings.idleSamples,
-      precision: perturbationActive ? 'P-DF48' : deepMode ? 'DF48' : 'FP32',
+      precision: arbitraryDepth && perturbationActive ? 'P-XR' : perturbationActive ? 'P-DF48' : deepMode ? 'DF48' : 'FP32',
       width: this.targetWidth,
       height: this.targetHeight,
     };
@@ -314,7 +342,8 @@ export class FractalRenderer {
     const samples = exportSampleCount(aaQuality);
     const viewportWidth = Math.max(1, this.canvas.clientWidth || window.innerWidth);
     const viewportHeight = Math.max(1, this.canvas.clientHeight || window.innerHeight);
-    const deepMode = camera.distance < 2.5e-4 && Math.abs(this.settings.power - 8) < 0.0005;
+    const arbitraryDepth = camera.deepZoomActive && Math.abs(this.settings.power - 8) < 0.0005;
+    const deepMode = (arbitraryDepth || camera.distance < 2.5e-4) && Math.abs(this.settings.power - 8) < 0.0005;
     const [width, height] = calculateExportSize(
       viewportWidth,
       viewportHeight,
@@ -350,24 +379,35 @@ export class FractalRenderer {
 
     try {
       const perturbationActive = this.#canUsePerturbation(deepMode);
+      const scaleDescriptor = camera.getScaleDescriptor();
+      const renderDistance = arbitraryDepth ? 3.2 : camera.distance;
       const tangent = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
       splitVector3(camera.position, this.positionHigh, this.positionLow);
       uniforms.uResolution.value.set(width, height);
-      uniforms.uMaxSteps.value = deepMode ? Math.min(176, this.settings.maxSteps) : Math.max(320, this.settings.maxSteps);
-      uniforms.uOrbitIterations.value = Math.max(20, this.settings.orbitIterations);
+      uniforms.uMaxSteps.value = deepMode
+        ? Math.min(arbitraryDepth ? 112 : 176, this.settings.maxSteps)
+        : Math.max(320, this.settings.maxSteps);
+      const arbitraryOrbitBudget = arbitraryDepth
+        ? Math.min(320, Math.max(64, this.settings.orbitIterations, 48 + Math.ceil(camera.getDepthDigits() * 1.1)))
+        : this.settings.orbitIterations;
+      uniforms.uOrbitIterations.value = Math.max(20, arbitraryOrbitBudget);
       uniforms.uDeepMode.value = deepMode ? 1 : 0;
       uniforms.uXray.value = this.settings.xray ? 1 : 0;
       uniforms.uHighQuality.value = 1;
       uniforms.uColorAnimation.value = this.settings.colorAnimation ? 1 : 0;
       uniforms.uPerturbationEnabled.value = perturbationActive ? 1 : 0;
+      uniforms.uArbitraryDepth.value = arbitraryDepth ? 1 : 0;
+      uniforms.uDeepScaleMantissa.value = scaleDescriptor.mantissa;
+      uniforms.uDeepScaleExponent.value = scaleDescriptor.exponent2;
+      uniforms.uDeepCameraOrigin.value.copy(camera.deepCameraOrigin).multiplyScalar(renderDistance);
       uniforms.uTime.value = performance.now() * 0.001;
       uniforms.uPower.value = this.settings.power;
       uniforms.uDistortion.value = this.settings.distortion;
       uniforms.uContrast.value = this.settings.contrast;
       uniforms.uLightAngle.value = this.settings.lightAngle;
-      uniforms.uCameraDistance.value = camera.distance;
+      uniforms.uCameraDistance.value = renderDistance;
       uniforms.uFovTangent.value = tangent;
-      uniforms.uPixelWorld.value = (2 * camera.distance * tangent) / height;
+      uniforms.uPixelWorld.value = (2 * renderDistance * tangent) / height;
       uniforms.uCameraForward.value.copy(camera.forward);
       uniforms.uCameraRight.value.copy(camera.right);
       uniforms.uCameraUp.value.copy(camera.up);
@@ -419,6 +459,7 @@ export class FractalRenderer {
     this.referencePositionHighTexture.dispose();
     this.referencePositionLowTexture.dispose();
     this.referenceJacobianTexture.dispose();
+    this.referenceBlockTexture.dispose();
     this.fractalMaterial.dispose();
     this.displayMaterial.dispose();
     this.fractalScene.children[0]?.geometry.dispose();
