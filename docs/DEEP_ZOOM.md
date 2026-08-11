@@ -131,9 +131,23 @@ The remaining numeric-range wall inside the reference itself is now removed:
 - Jacobian generation is adaptive: ordinary orbit steps retain the faster float64 automatic-differentiation path, while tiny or near-axis steps use Decimal dual arithmetic and increment a visible full-range-step diagnostic.
 - The GPU reads reference positions, radii, conditioning radii, and Jacobians in exponent-separated form. Escape, collapse, conditioning, derivative, and distance-estimator comparisons stay in scaled or log space.
 - Nonlinear continuation now evaluates homogeneous Power 8 directly on scaled vectors, so it no longer rejects a sample merely because its reference or delta exponent is below the float32 range.
-- Affine BLA blocks remain the fast path when their matrices are safely reconstructible. A block containing an extreme-range Jacobian is conservatively disabled and falls back to exact per-step scaled recurrence.
+- Affine BLA blocks remain the fast path, while an extreme-range block falls back to exact per-step scaled recurrence in this milestone.
 
-The current interactive cap is still 320 reference steps, and nonlinear continuations have a 192-operation safety budget. The axis-conditioning gate is deliberately conservative but is not yet a formal interval-arithmetic Hessian proof. Texture mantissas are ultimately float32, so this milestone removes exponent-range underflow but does not prove unrestricted correctness at every location.
+This milestone removed exponent-range underflow, but its fixed eight-step blocks and 320-step reference cap left the next performance wall.
+
+## P-XR-HBLA hierarchical BLA milestone
+
+The fixed block wall is now replaced by a non-conformal BLA hierarchy:
+
+- Each reference step starts with the affine delta map `delta' = J delta + deltaC`. Adjacent maps merge as `A = A2 A1` and `B = A2 B1 + B2`, producing aligned 2, 4, 8, … step levels with `O(M)` total blocks.
+- Matrices are normalized after every CPU multiply and add. Their mantissas and base-2 exponents stay separate, so a hierarchy can include the same extreme-range Jacobians that previously disabled fixed blocks.
+- Prefix matrix-norm bounds and the minimum axis-conditioning radius merge with each block. The fragment shader searches from the longest aligned level downward and applies only the first skip whose conservative error budget is valid.
+- Distance-estimator recurrence is packed as its own scalar affine transform `d' = a d + b`. A long BLA skip therefore no longer replays every omitted derivative step inside the shader.
+- BLA levels occupy separate texture rows. A 512-step reference uses nine levels and exactly the WebGL 2 minimum-guaranteed 2048-texel width, while five references remain separate in the texture height.
+- Packed hierarchies are cached by reference object, so adding a feedback-driven secondary reference does not rebuild every previously accepted hierarchy on the main thread.
+- The adaptive reference budget now grows to 512 steps. The per-ray perturbation loop remains capped at 192 operations, but a valid hierarchy skip can consume hundreds of reference steps in one operation.
+
+High-order series approximation is intentionally deferred. The spherical 3D Power-8 map would require bounded multivariate second- and higher-order tensors, plus special handling around the polar axis; applying a complex-plane polynomial series directly would not be a safe translation. The axis-conditioning gate is still conservative rather than a formal interval-arithmetic Hessian proof, and difficult nonlinear regions can still exhaust the 192-operation budget.
 
 ## Research sources
 
@@ -141,6 +155,7 @@ The current interactive cap is still 320 reference steps, and nonlinear continua
 - [Claude Heiland-Allen, perturbation chapter and reference-orbit method](https://mathr.co.uk/mandelbrot/book-draft-2014-03-13-web.pdf)
 - [Claude Heiland-Allen, deep zoom rescaling, glitch detection, and series practice](https://www.mathr.co.uk/blog/2021-05-14_deep_zoom_theory_and_practice.html)
 - [Claude Heiland-Allen, perturbation overview and reference/delta split](https://mathr.co.uk/web/m-perturbation.html)
+- [Claude Heiland-Allen, series approximation and its coefficient-growth limit](https://mathr.co.uk/web/m-series-approximation.html)
 - [Fraktaler 3, BLA lookup, singular-value validity, and critical references](https://fraktaler.mathr.co.uk/fraktaler-3-1.2.html)
 - [Claude Heiland-Allen, rebasing and non-conformal BLA construction](https://www.mathr.co.uk/web/deep-zoom.html)
 - [Claude Heiland-Allen, multi-reference perturbation glitch study](https://mathr.co.uk/blog/2014-03-31_perturbation_glitches.html)

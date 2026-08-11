@@ -171,7 +171,10 @@ async function buildSecondaryReferences({
       renderer.setReferenceOrbitSet(referencePool);
       referenceStatus.dataset.state = 'success';
       const fullRangeSteps = referencePool.reduce((sum, orbit) => sum + orbit.fullRangeJacobianSteps, 0);
-      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${referenceIterations} Jacobians each · ${fullRangeSteps} full-range steps · ${totalDurationMs.toFixed(1)} ms total`;
+      const hierarchyLevels = Math.max(
+        ...referencePool.map((orbit) => Math.ceil(Math.log2(Math.max(1, orbit.steps)))),
+      );
+      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${hierarchyLevels}-level HBLA · ${referenceIterations} Jacobians each · ${fullRangeSteps} full-range steps · ${totalDurationMs.toFixed(1)} ms total`;
       invalidate(false);
     } catch (error) {
       if (error?.name === 'AbortError') return;
@@ -206,7 +209,7 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
   const precisionDigits = Math.min(2000, Math.max(requestedDigits, depthDigits + 80));
   const willUseExtendedRange = controller.deepZoomActive || controller.distance < 2.5e-3;
   const referenceIterations = willUseExtendedRange
-    ? Math.min(320, Math.max(64, settings.orbitIterations, 48 + Math.ceil(depthDigits * 1.1)))
+    ? Math.min(512, Math.max(64, settings.orbitIterations, 64 + Math.ceil(depthDigits * 1.4)))
     : settings.orbitIterations;
   const referenceCenter = controller.getReferenceCenter(precisionDigits);
   const navigationRevision = controller.getDeepNavigationRevision();
@@ -263,6 +266,9 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
     const fullRangeNote = reference.fullRangeJacobianSteps
       ? ` · ${reference.fullRangeJacobianSteps} full-range steps`
       : '';
+    const hierarchyNote = reference.steps > 1
+      ? ` · ${Math.ceil(Math.log2(reference.steps))}-level HBLA`
+      : '';
     const refinementNote = reference.refinement
       ? reference.refinement.bracketed
         ? ` · boundary refined (${reference.refinement.arithmetic})`
@@ -278,7 +284,7 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
     }
     referenceStatus.dataset.state = reference.singularSteps ? 'error' : 'success';
     const gpuState = reference.singularSteps ? 'GPU rejected' : automatic ? 'GPU auto-rebased' : 'GPU reference ready';
-    referenceStatus.textContent = `${precisionDigits} digits · 1/5 references · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${fullRangeNote}${singularNote}${refinementNote}`;
+    referenceStatus.textContent = `${precisionDigits} digits · 1/5 references · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${hierarchyNote}${fullRangeNote}${singularNote}${refinementNote}`;
     if (!reference.singularSteps && (controller.deepZoomActive || controller.distance < 2.5e-3)) {
       void buildSecondaryReferences({
         buildId,

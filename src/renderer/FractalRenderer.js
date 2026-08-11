@@ -80,7 +80,7 @@ export class FractalRenderer {
     this.referenceCount = 0;
     this.referenceScaleDescriptor = { mantissa: 1, exponent2: 0 };
     this.referenceStepsByOrbit = new Int32Array(MAX_REFERENCE_ORBITS);
-    this.referenceBlockCounts = new Int32Array(MAX_REFERENCE_ORBITS);
+    this.referenceBlockLevelCounts = new Int32Array(MAX_REFERENCE_ORBITS);
     this.referenceLocalOffsets = Array.from(
       { length: MAX_REFERENCE_ORBITS },
       () => new THREE.Vector3(),
@@ -114,7 +114,7 @@ export class FractalRenderer {
       uReferenceSteps: { value: 0 },
       uReferenceCount: { value: 0 },
       uReferenceStepsByOrbit: { value: this.referenceStepsByOrbit },
-      uReferenceBlockCounts: { value: this.referenceBlockCounts },
+      uReferenceBlockLevelCounts: { value: this.referenceBlockLevelCounts },
       uReferenceLocalOffsets: { value: this.referenceLocalOffsets },
       uReferencePositionsHigh: { value: this.referencePositionHighTexture },
       uReferencePositionsLow: { value: this.referencePositionLowTexture },
@@ -123,7 +123,6 @@ export class FractalRenderer {
       uReferenceJacobians: { value: this.referenceJacobianTexture },
       uReferenceJacobiansScaled: { value: this.referenceScaledJacobianTexture },
       uReferenceBlocks: { value: this.referenceBlockTexture },
-      uReferenceBlockCount: { value: 0 },
       uReferenceCenterHigh: { value: this.referenceCenterHigh },
       uReferenceCenterLow: { value: this.referenceCenterLow },
       uTime: { value: 0 },
@@ -260,7 +259,7 @@ export class FractalRenderer {
     const orbitMeta = createFloatDataTexture(packed.orbitMeta, packed.positionWidth, packed.count);
     const jacobians = createFloatDataTexture(packed.jacobianRows, packed.jacobianWidth, packed.count);
     const scaledJacobians = createFloatDataTexture(packed.scaledJacobianRows, packed.jacobianWidth, packed.count);
-    const blocks = createFloatDataTexture(packed.blockData, packed.blockWidth, packed.count);
+    const blocks = createFloatDataTexture(packed.blockData, packed.blockWidth, packed.blockHeight);
     this.referencePositionHighTexture.dispose();
     this.referencePositionLowTexture.dispose();
     this.referenceScaledPositionTexture.dispose();
@@ -278,7 +277,7 @@ export class FractalRenderer {
     this.referenceCount = packed.count;
     this.referenceSteps = packed.steps[0];
     this.referenceStepsByOrbit.set(packed.steps);
-    this.referenceBlockCounts.set(packed.blockCounts);
+    this.referenceBlockLevelCounts.set(packed.blockLevelCounts);
     for (let index = 0; index < MAX_REFERENCE_ORBITS; index += 1) {
       this.referenceLocalOffsets[index].fromArray(packed.localOffsets, index * 3);
     }
@@ -292,7 +291,6 @@ export class FractalRenderer {
     this.fractalUniforms.uReferenceJacobiansScaled.value = scaledJacobians;
     this.fractalUniforms.uReferenceBlocks.value = blocks;
     this.fractalUniforms.uReferenceCount.value = packed.count;
-    this.fractalUniforms.uReferenceBlockCount.value = packed.blockCounts[0];
     this.fractalUniforms.uReferenceSteps.value = packed.steps[0];
     this.invalidate(false);
   }
@@ -301,10 +299,9 @@ export class FractalRenderer {
     this.referenceCount = 0;
     this.referenceSteps = 0;
     this.referenceStepsByOrbit.fill(0);
-    this.referenceBlockCounts.fill(0);
+    this.referenceBlockLevelCounts.fill(0);
     this.fractalUniforms.uReferenceCount.value = 0;
     this.fractalUniforms.uReferenceSteps.value = 0;
-    this.fractalUniforms.uReferenceBlockCount.value = 0;
     this.invalidate(false);
   }
 
@@ -390,7 +387,7 @@ export class FractalRenderer {
       ? Math.max(64, Math.round(baseStepBudget * 0.62))
       : baseStepBudget;
     const arbitraryOrbitBudget = arbitraryDepth
-      ? Math.min(320, Math.max(64, this.settings.orbitIterations, 48 + Math.ceil(camera.getDepthDigits() * 1.1)))
+      ? Math.min(512, Math.max(64, this.settings.orbitIterations, 64 + Math.ceil(camera.getDepthDigits() * 1.4)))
       : this.settings.orbitIterations;
     uniforms.uOrbitIterations.value = this.interacting && this.settings.adaptive
       ? Math.max(8, arbitraryOrbitBudget - 3)
@@ -452,7 +449,7 @@ export class FractalRenderer {
           ? Math.min(this.settings.highQuality ? 8 : 4, this.settings.idleSamples)
           : this.settings.highQuality ? Math.max(this.settings.idleSamples, 64) : this.settings.idleSamples,
       precision: arbitraryDepth && perturbationActive
-        ? `P-XR-FR×${this.referenceCount}`
+        ? `P-XR-HBLA×${this.referenceCount}`
         : perturbationActive ? 'P-DF48' : deepMode ? 'DF48' : 'FP32',
       width: this.targetWidth,
       height: this.targetHeight,
@@ -510,7 +507,7 @@ export class FractalRenderer {
         ? Math.min(arbitraryDepth ? 112 : 176, this.settings.maxSteps)
         : Math.max(320, this.settings.maxSteps);
       const arbitraryOrbitBudget = arbitraryDepth
-        ? Math.min(320, Math.max(64, this.settings.orbitIterations, 48 + Math.ceil(camera.getDepthDigits() * 1.1)))
+        ? Math.min(512, Math.max(64, this.settings.orbitIterations, 64 + Math.ceil(camera.getDepthDigits() * 1.4)))
         : this.settings.orbitIterations;
       uniforms.uOrbitIterations.value = Math.max(20, arbitraryOrbitBudget);
       uniforms.uDeepMode.value = deepMode ? 1 : 0;
