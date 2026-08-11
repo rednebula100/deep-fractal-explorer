@@ -1,16 +1,20 @@
 import { splitFloat64 } from '../engine/precision.js';
+import { powerEightJetEnvelopeLog2 } from './mandelbulbReference.js';
 
 export const MAX_REFERENCE_ORBITS = 5;
 export const MAX_BLA_LEVELS = 9;
 export const REFERENCE_BLOCK_TEXELS = 8;
+export const REFERENCE_HESSIAN_ROWS = 6;
 const packedReferenceCache = new WeakMap();
 
 function assertReference(reference) {
   if (reference?.schemaVersion !== 2 || reference.formula !== 'mandelbulb-power-8-spherical') {
     throw new TypeError('Unsupported reference orbit schema or formula.');
   }
-  if (!(reference.positions instanceof Float64Array) || !(reference.jacobians instanceof Float64Array)) {
-    throw new TypeError('Reference positions and Jacobians must be Float64Array values.');
+  if (!(reference.positions instanceof Float64Array)
+    || !(reference.jacobians instanceof Float64Array)
+    || !(reference.hessians instanceof Float64Array)) {
+    throw new TypeError('Reference positions, Jacobians, and Hessians must be Float64Array values.');
   }
   if (reference.positions.length !== (reference.steps + 1) * 3 || reference.jacobians.length !== reference.steps * 9) {
     throw new RangeError('Reference orbit buffers do not match the declared step count.');
@@ -18,12 +22,16 @@ function assertReference(reference) {
   const fullRangeBuffers = [
     reference.positionMantissas,
     reference.radiusMantissas,
+    reference.poleRadiusMantissas,
     reference.jacobianMantissas,
+    reference.hessianMantissas,
   ];
   const exponentBuffers = [
     reference.positionExponents,
     reference.radiusExponents,
+    reference.poleRadiusExponents,
     reference.jacobianExponents,
+    reference.hessianExponents,
   ];
   if (!fullRangeBuffers.every((buffer) => buffer instanceof Float64Array)
     || !exponentBuffers.every((buffer) => buffer instanceof Int32Array)) {
@@ -33,8 +41,15 @@ function assertReference(reference) {
     || reference.positionExponents.length !== reference.steps + 1
     || reference.radiusMantissas.length !== reference.steps + 1
     || reference.radiusExponents.length !== reference.steps + 1
+    || reference.poleRadiusMantissas.length !== reference.steps + 1
+    || reference.poleRadiusExponents.length !== reference.steps + 1
     || reference.jacobianMantissas.length !== reference.steps * 9
-    || reference.jacobianExponents.length !== reference.steps) {
+    || reference.jacobianExponents.length !== reference.steps
+    || reference.hessians.length !== reference.steps * 27
+    || reference.hessianMantissas.length !== reference.steps * 27
+    || reference.hessianExponents.length !== reference.steps
+    || !(reference.hessianValid instanceof Uint8Array)
+    || reference.hessianValid.length !== reference.steps) {
     throw new RangeError('Full-range reference buffers do not match the declared step count.');
   }
 }
@@ -71,18 +86,6 @@ function multiplyMatrices(a, b) {
 
 function matrixNorm(matrix) {
   return Math.hypot(...matrix);
-}
-
-function matrixDeterminant(matrix) {
-  return matrix[0] * (matrix[4] * matrix[8] - matrix[5] * matrix[7])
-    - matrix[1] * (matrix[3] * matrix[8] - matrix[5] * matrix[6])
-    + matrix[2] * (matrix[3] * matrix[7] - matrix[4] * matrix[6]);
-}
-
-function minimumSingularValueLowerBound(matrix) {
-  const upperBound = matrixNorm(matrix);
-  if (upperBound === 0 || !Number.isFinite(upperBound)) return 0;
-  return Math.abs(matrixDeterminant(matrix)) / (upperBound * upperBound);
 }
 
 function normalizeMatrix(matrix, exponent2 = 0) {
@@ -149,23 +152,23 @@ function referenceRadiusLog2(reference, step) {
     : Math.log2(Math.abs(mantissa)) + reference.radiusExponents[step];
 }
 
-function referenceConditioningLog2(reference, step) {
-  const offset = step * 3;
-  const positionExponent = reference.positionExponents[step];
-  const polarMantissa = Math.hypot(
-    reference.positionMantissas[offset],
-    reference.positionMantissas[offset + 2],
-  );
+function referencePoleRadiusLog2(reference, step) {
+  const polarMantissa = reference.poleRadiusMantissas[step];
   const polarLog2 = polarMantissa === 0
     ? Number.NEGATIVE_INFINITY
-    : Math.log2(polarMantissa) + positionExponent;
-  const baseLog2 = Math.min(referenceRadiusLog2(reference, step), polarLog2);
-  if (step >= reference.steps) return baseLog2;
-  const jacobian = reference.jacobianMantissas.subarray(step * 9, step * 9 + 9);
-  const upperBound = matrixNorm(jacobian);
-  const lowerBound = minimumSingularValueLowerBound(jacobian);
-  const conditioning = upperBound === 0 ? 0 : Math.min(1, lowerBound / upperBound);
-  return conditioning === 0 ? Number.NEGATIVE_INFINITY : baseLog2 + Math.log2(conditioning);
+    : Math.log2(Math.abs(polarMantissa)) + reference.poleRadiusExponents[step];
+  return Math.min(referenceRadiusLog2(reference, step), polarLog2);
+}
+
+function referenceHessianEnvelopeLog2(reference, step) {
+  const radiusLog2 = referenceRadiusLog2(reference, step);
+  const poleRadiusLog2 = referencePoleRadiusLog2(reference, step);
+  if (!Number.isFinite(radiusLog2) || !Number.isFinite(poleRadiusLog2)) {
+    return Number.NEGATIVE_INFINITY;
+  }
+  // Inflated from the analytic Power-8 angular/radial derivative bound so it
+  // covers the whole |delta| <= poleRadius / 2 Cartesian chart.
+  return powerEightJetEnvelopeLog2(radiusLog2, poleRadiusLog2).hessian;
 }
 
 function normalizedScalarFromLog2(log2Value) {
@@ -189,10 +192,7 @@ function createReferenceStepBlock(reference, step) {
     reference.jacobianExponents[step],
   );
   const centerTransform = normalizeMatrix(identityMatrix());
-  const minimumRadiusLog2 = Math.min(
-    referenceConditioningLog2(reference, step),
-    referenceConditioningLog2(reference, step + 1),
-  );
+  const minimumRadiusLog2 = referencePoleRadiusLog2(reference, step);
   return {
     length: 1,
     transform,
@@ -201,8 +201,9 @@ function createReferenceStepBlock(reference, step) {
     derivativeCenter: { mantissa: 1, exponent2: 0 },
     maximumTransformLog2: Math.max(0, scaledMatrixLog2Norm(transform)),
     maximumCenterLog2: scaledMatrixLog2Norm(centerTransform),
+    curvatureTransportLog2: referenceHessianEnvelopeLog2(reference, step),
     minimumRadiusLog2,
-    valid: Number.isFinite(minimumRadiusLog2),
+    valid: Number.isFinite(minimumRadiusLog2) && reference.hessianValid[step] === 1,
   };
 }
 
@@ -233,6 +234,10 @@ function mergeReferenceBlocks(first, second) {
     derivativeCenter,
     maximumTransformLog2: Math.max(first.maximumTransformLog2, secondInputPrefixes),
     maximumCenterLog2: Math.max(first.maximumCenterLog2, secondCenterPrefixes),
+    curvatureTransportLog2: Math.max(
+      second.curvatureTransportLog2,
+      first.curvatureTransportLog2 + scaledMatrixLog2Norm(second.transform),
+    ),
     minimumRadiusLog2: Math.min(first.minimumRadiusLog2, second.minimumRadiusLog2),
     valid: first.valid && second.valid,
   };
@@ -244,7 +249,13 @@ function writeReferenceBlock(data, textureBase, block) {
       data[(textureBase + row) * 4 + column] = block.transform.mantissa[row * 3 + column];
       data[(textureBase + 3 + row) * 4 + column] = block.centerTransform.mantissa[row * 3 + column];
     }
-    data[(textureBase + row) * 4 + 3] = block.transform.exponent2;
+    data[(textureBase + row) * 4 + 3] = row === 0
+      ? block.transform.exponent2
+      : row === 1
+        ? block.valid && Number.isFinite(block.curvatureTransportLog2)
+          ? block.curvatureTransportLog2
+          : 1e30
+        : 0;
     data[(textureBase + 3 + row) * 4 + 3] = block.centerTransform.exponent2;
   }
   data[(textureBase + 6) * 4] = block.length;
@@ -295,6 +306,28 @@ function packReferenceBlocks(reference) {
   };
 }
 
+function packReferenceHessians(reference) {
+  const width = Math.max(1, reference.steps);
+  const data = new Float32Array(width * REFERENCE_HESSIAN_ROWS * 4);
+  for (let step = 0; step < reference.steps; step += 1) {
+    const tensorOffset = step * 27;
+    for (let output = 0; output < 3; output += 1) {
+      const hessianOffset = tensorOffset + output * 9;
+      const diagonalRow = (output * 2 * width + step) * 4;
+      const mixedRow = ((output * 2 + 1) * width + step) * 4;
+      data[diagonalRow] = reference.hessianMantissas[hessianOffset];
+      data[diagonalRow + 1] = reference.hessianMantissas[hessianOffset + 4];
+      data[diagonalRow + 2] = reference.hessianMantissas[hessianOffset + 8];
+      data[diagonalRow + 3] = reference.hessianMantissas[hessianOffset + 1];
+      data[mixedRow] = reference.hessianMantissas[hessianOffset + 2];
+      data[mixedRow + 1] = reference.hessianMantissas[hessianOffset + 5];
+      data[mixedRow + 2] = reference.hessianExponents[step];
+      data[mixedRow + 3] = reference.hessianValid[step];
+    }
+  }
+  return { data, width, height: REFERENCE_HESSIAN_ROWS };
+}
+
 export function packReferenceOrbit(reference) {
   assertReference(reference);
   const positions = packSplitVectors(reference.positions);
@@ -302,9 +335,9 @@ export function packReferenceOrbit(reference) {
   const orbitMeta = new Float32Array((reference.steps + 1) * 4);
   for (let step = 0; step <= reference.steps; step += 1) {
     positions.high[step * 4 + 3] = reference.radii[step];
-    const conditioning = normalizedScalarFromLog2(referenceConditioningLog2(reference, step));
-    positions.low[step * 4 + 3] = conditioning.exponent2 > -120
-      ? conditioning.mantissa * (2 ** conditioning.exponent2)
+    const poleRadius = normalizedScalarFromLog2(referencePoleRadiusLog2(reference, step));
+    positions.low[step * 4 + 3] = poleRadius.exponent2 > -120
+      ? poleRadius.mantissa * (2 ** poleRadius.exponent2)
       : 0;
     const positionOffset = step * 3;
     const textureOffset = step * 4;
@@ -314,10 +347,11 @@ export function packReferenceOrbit(reference) {
     scaledPositions[textureOffset + 3] = reference.positionExponents[step];
     orbitMeta[textureOffset] = reference.radiusMantissas[step];
     orbitMeta[textureOffset + 1] = reference.radiusExponents[step];
-    orbitMeta[textureOffset + 2] = conditioning.mantissa;
-    orbitMeta[textureOffset + 3] = conditioning.exponent2;
+    orbitMeta[textureOffset + 2] = poleRadius.mantissa;
+    orbitMeta[textureOffset + 3] = poleRadius.exponent2;
   }
   const blocks = packReferenceBlocks(reference);
+  const hessians = packReferenceHessians(reference);
   const jacobianRows = new Float32Array(Math.max(1, reference.steps * 3) * 4);
   const scaledJacobianRows = new Float32Array(Math.max(1, reference.steps * 3) * 4);
   for (let step = 0; step < reference.steps; step += 1) {
@@ -353,6 +387,9 @@ export function packReferenceOrbit(reference) {
     orbitMeta,
     jacobianRows,
     scaledJacobianRows,
+    hessianData: hessians.data,
+    hessianWidth: hessians.width,
+    hessianHeight: hessians.height,
     blockData: blocks.data,
     blockCount: blocks.blockCount,
     blockLevelCount: blocks.levelCount,
@@ -376,6 +413,15 @@ function copyTextureHierarchy(target, targetWidth, referenceIndex, source) {
   }
 }
 
+function copyHessianRows(target, targetWidth, referenceIndex, source) {
+  for (let row = 0; row < REFERENCE_HESSIAN_ROWS; row += 1) {
+    const sourceStart = row * source.hessianWidth * 4;
+    const sourceEnd = sourceStart + source.hessianWidth * 4;
+    const targetRow = referenceIndex * REFERENCE_HESSIAN_ROWS + row;
+    target.set(source.hessianData.subarray(sourceStart, sourceEnd), targetRow * targetWidth * 4);
+  }
+}
+
 export function packReferenceSet(references) {
   if (!Array.isArray(references) || references.length === 0 || references.length > MAX_REFERENCE_ORBITS) {
     throw new RangeError(`Reference sets must contain between 1 and ${MAX_REFERENCE_ORBITS} orbits.`);
@@ -390,14 +436,17 @@ export function packReferenceSet(references) {
   const count = packed.length;
   const positionWidth = Math.max(...packed.map((reference) => reference.positionWidth));
   const jacobianWidth = Math.max(...packed.map((reference) => reference.jacobianWidth));
+  const hessianWidth = Math.max(...packed.map((reference) => reference.hessianWidth));
   const blockWidth = Math.max(...packed.map((reference) => reference.blockWidth));
   const blockHeight = count * MAX_BLA_LEVELS;
+  const hessianHeight = count * REFERENCE_HESSIAN_ROWS;
   const positionsHigh = new Float32Array(positionWidth * count * 4);
   const positionsLow = new Float32Array(positionWidth * count * 4);
   const scaledPositions = new Float32Array(positionWidth * count * 4);
   const orbitMeta = new Float32Array(positionWidth * count * 4);
   const jacobianRows = new Float32Array(jacobianWidth * count * 4);
   const scaledJacobianRows = new Float32Array(jacobianWidth * count * 4);
+  const hessianData = new Float32Array(hessianWidth * hessianHeight * 4);
   const blockData = new Float32Array(blockWidth * blockHeight * 4);
   const steps = new Int32Array(MAX_REFERENCE_ORBITS);
   const blockLevelCounts = new Int32Array(MAX_REFERENCE_ORBITS);
@@ -412,6 +461,7 @@ export function packReferenceSet(references) {
     copyTextureRow(orbitMeta, positionWidth, index, orbit.orbitMeta);
     copyTextureRow(jacobianRows, jacobianWidth, index, orbit.jacobianRows);
     copyTextureRow(scaledJacobianRows, jacobianWidth, index, orbit.scaledJacobianRows);
+    copyHessianRows(hessianData, hessianWidth, index, orbit);
     copyTextureHierarchy(blockData, blockWidth, index, orbit);
     steps[index] = orbit.steps;
     blockLevelCounts[index] = orbit.blockLevelCount;
@@ -426,6 +476,8 @@ export function packReferenceSet(references) {
     count,
     positionWidth,
     jacobianWidth,
+    hessianWidth,
+    hessianHeight,
     blockWidth,
     blockHeight,
     positionsHigh,
@@ -434,6 +486,7 @@ export function packReferenceSet(references) {
     orbitMeta,
     jacobianRows,
     scaledJacobianRows,
+    hessianData,
     blockData,
     steps,
     blockLevelCounts,

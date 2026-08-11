@@ -3,6 +3,7 @@ import { computeReferenceOrbit } from './mandelbulbReference.js';
 import {
   MAX_BLA_LEVELS,
   REFERENCE_BLOCK_TEXELS,
+  REFERENCE_HESSIAN_ROWS,
   packReferenceOrbit,
   packReferenceSet,
 } from './referenceTexture.js';
@@ -63,6 +64,12 @@ describe('GPU reference texture packing', () => {
     expect(packed.jacobianRows[1]).toBeCloseTo(reference.jacobians[1], 5);
     expect(packed.jacobianRows[2]).toBeCloseTo(reference.jacobians[2], 5);
     expect(packed.scaledJacobianRows[0]).toBeCloseTo(reference.jacobianMantissas[0], 5);
+    expect(packed.hessianData.length).toBe(
+      packed.hessianWidth * REFERENCE_HESSIAN_ROWS * 4,
+    );
+    const hessianExponent = packed.hessianData[packed.hessianWidth * 4 + 2];
+    expect(packed.hessianData[0] * (2 ** hessianExponent)).toBeCloseTo(reference.hessians[0], 6);
+    expect(packed.hessianData[packed.hessianWidth * 4 + 3]).toBe(1);
     expect(packed.positionsHigh[3]).toBeCloseTo(reference.radii[0], 6);
     expect(packed.positionsLow[3]).toBeLessThanOrEqual(packed.positionsHigh[3]);
     expect(packed.blockCount).toBe(hierarchyElementCount(reference.steps));
@@ -85,6 +92,9 @@ describe('GPU reference texture packing', () => {
     expect(Number.isFinite(packed.blockData[25])).toBe(true);
     expect(Number.isFinite(packed.blockData[26])).toBe(true);
     expect(Number.isFinite(packed.blockData[27])).toBe(true);
+    expect(packed.blockData[7]).toBeGreaterThanOrEqual(
+      Math.log2(Math.hypot(...reference.hessians.subarray(0, 27))),
+    );
     const eightStepMeta = 2 * packed.blockWidth * 4 + 6 * 4;
     expect(packed.blockData[eightStepMeta]).toBe(8);
     let prefixTransform = [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -191,6 +201,7 @@ describe('GPU reference texture packing', () => {
     expect(packed.steps[0]).toBe(first.steps);
     expect(packed.steps[1]).toBe(second.steps);
     expect(packed.blockHeight).toBe(packed.count * MAX_BLA_LEVELS);
+    expect(packed.hessianHeight).toBe(packed.count * REFERENCE_HESSIAN_ROWS);
     expect(packed.blockLevelCounts[0]).toBe(Math.ceil(Math.log2(first.steps)));
     expect(packed.blockLevelCounts[1]).toBe(Math.ceil(Math.log2(second.steps)));
     expect(packed.localOffsets[3]).toBeCloseTo(1.2, 5);
@@ -220,5 +231,23 @@ describe('GPU reference texture packing', () => {
     expect(packed.blockData[3]).toBeLessThan(-20000);
     expect(packed.blockData[27]).toBeGreaterThan(-1e30);
     expect(packed.blockData[29]).toBeLessThan(-20000);
+    expect(packed.hessianData[packed.hessianWidth * 4 + 2]).toBeLessThan(-9000);
+    expect(packed.hessianData[packed.hessianWidth * 4 + 3]).toBe(1);
+  });
+
+  it('keeps an independently scaled pole chart when transverse components disappear', () => {
+    const reference = computeReferenceOrbit({
+      center: { x: '1e-400', y: '0.7', z: '-2e-400' },
+      precisionDigits: 500,
+      iterations: 2,
+      jacobianPrecision: 'adaptive',
+    });
+    const packed = packReferenceOrbit(reference);
+
+    expect(reference.positionMantissas[0]).toBe(0);
+    expect(packed.orbitMeta[2]).not.toBe(0);
+    expect(packed.orbitMeta[3]).toBeLessThan(-1300);
+    expect(packed.blockData[7]).toBeLessThan(1e30);
+    expect(packed.blockData[27]).toBeGreaterThan(-1e30);
   });
 });
