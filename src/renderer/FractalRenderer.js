@@ -87,7 +87,10 @@ export class FractalRenderer {
     );
     this.referencePositionHighTexture = createFloatDataTexture(new Float32Array(4), 1);
     this.referencePositionLowTexture = createFloatDataTexture(new Float32Array(4), 1);
+    this.referenceScaledPositionTexture = createFloatDataTexture(new Float32Array(4), 1);
+    this.referenceOrbitMetaTexture = createFloatDataTexture(new Float32Array(4), 1);
     this.referenceJacobianTexture = createFloatDataTexture(new Float32Array(4), 1);
+    this.referenceScaledJacobianTexture = createFloatDataTexture(new Float32Array(4), 1);
     this.referenceBlockTexture = createFloatDataTexture(new Float32Array(4), 1);
 
     this.fractalUniforms = {
@@ -115,7 +118,10 @@ export class FractalRenderer {
       uReferenceLocalOffsets: { value: this.referenceLocalOffsets },
       uReferencePositionsHigh: { value: this.referencePositionHighTexture },
       uReferencePositionsLow: { value: this.referencePositionLowTexture },
+      uReferencePositionsScaled: { value: this.referenceScaledPositionTexture },
+      uReferenceOrbitMeta: { value: this.referenceOrbitMetaTexture },
       uReferenceJacobians: { value: this.referenceJacobianTexture },
+      uReferenceJacobiansScaled: { value: this.referenceScaledJacobianTexture },
       uReferenceBlocks: { value: this.referenceBlockTexture },
       uReferenceBlockCount: { value: 0 },
       uReferenceCenterHigh: { value: this.referenceCenterHigh },
@@ -250,15 +256,24 @@ export class FractalRenderer {
     }
     const positionHigh = createFloatDataTexture(packed.positionsHigh, packed.positionWidth, packed.count);
     const positionLow = createFloatDataTexture(packed.positionsLow, packed.positionWidth, packed.count);
+    const scaledPositions = createFloatDataTexture(packed.scaledPositions, packed.positionWidth, packed.count);
+    const orbitMeta = createFloatDataTexture(packed.orbitMeta, packed.positionWidth, packed.count);
     const jacobians = createFloatDataTexture(packed.jacobianRows, packed.jacobianWidth, packed.count);
+    const scaledJacobians = createFloatDataTexture(packed.scaledJacobianRows, packed.jacobianWidth, packed.count);
     const blocks = createFloatDataTexture(packed.blockData, packed.blockWidth, packed.count);
     this.referencePositionHighTexture.dispose();
     this.referencePositionLowTexture.dispose();
+    this.referenceScaledPositionTexture.dispose();
+    this.referenceOrbitMetaTexture.dispose();
     this.referenceJacobianTexture.dispose();
+    this.referenceScaledJacobianTexture.dispose();
     this.referenceBlockTexture.dispose();
     this.referencePositionHighTexture = positionHigh;
     this.referencePositionLowTexture = positionLow;
+    this.referenceScaledPositionTexture = scaledPositions;
+    this.referenceOrbitMetaTexture = orbitMeta;
     this.referenceJacobianTexture = jacobians;
+    this.referenceScaledJacobianTexture = scaledJacobians;
     this.referenceBlockTexture = blocks;
     this.referenceCount = packed.count;
     this.referenceSteps = packed.steps[0];
@@ -271,7 +286,10 @@ export class FractalRenderer {
     this.referenceCenterLow.fromArray(packed.centerLow);
     this.fractalUniforms.uReferencePositionsHigh.value = positionHigh;
     this.fractalUniforms.uReferencePositionsLow.value = positionLow;
+    this.fractalUniforms.uReferencePositionsScaled.value = scaledPositions;
+    this.fractalUniforms.uReferenceOrbitMeta.value = orbitMeta;
     this.fractalUniforms.uReferenceJacobians.value = jacobians;
+    this.fractalUniforms.uReferenceJacobiansScaled.value = scaledJacobians;
     this.fractalUniforms.uReferenceBlocks.value = blocks;
     this.fractalUniforms.uReferenceCount.value = packed.count;
     this.fractalUniforms.uReferenceBlockCount.value = packed.blockCounts[0];
@@ -434,7 +452,7 @@ export class FractalRenderer {
           ? Math.min(this.settings.highQuality ? 8 : 4, this.settings.idleSamples)
           : this.settings.highQuality ? Math.max(this.settings.idleSamples, 64) : this.settings.idleSamples,
       precision: arbitraryDepth && perturbationActive
-        ? `P-XR×${this.referenceCount}`
+        ? `P-XR-FR×${this.referenceCount}`
         : perturbationActive ? 'P-DF48' : deepMode ? 'DF48' : 'FP32',
       width: this.targetWidth,
       height: this.targetHeight,
@@ -571,7 +589,10 @@ export class FractalRenderer {
     this.writeTarget?.dispose();
     this.referencePositionHighTexture.dispose();
     this.referencePositionLowTexture.dispose();
+    this.referenceScaledPositionTexture.dispose();
+    this.referenceOrbitMetaTexture.dispose();
     this.referenceJacobianTexture.dispose();
+    this.referenceScaledJacobianTexture.dispose();
     this.referenceBlockTexture.dispose();
     this.fractalMaterial.dispose();
     this.displayMaterial.dispose();

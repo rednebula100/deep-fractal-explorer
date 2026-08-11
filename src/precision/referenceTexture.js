@@ -5,7 +5,7 @@ export const MAX_REFERENCE_ORBITS = 5;
 const BLOCK_TEXELS = 7;
 
 function assertReference(reference) {
-  if (reference?.schemaVersion !== 1 || reference.formula !== 'mandelbulb-power-8-spherical') {
+  if (reference?.schemaVersion !== 2 || reference.formula !== 'mandelbulb-power-8-spherical') {
     throw new TypeError('Unsupported reference orbit schema or formula.');
   }
   if (!(reference.positions instanceof Float64Array) || !(reference.jacobians instanceof Float64Array)) {
@@ -13,6 +13,28 @@ function assertReference(reference) {
   }
   if (reference.positions.length !== (reference.steps + 1) * 3 || reference.jacobians.length !== reference.steps * 9) {
     throw new RangeError('Reference orbit buffers do not match the declared step count.');
+  }
+  const fullRangeBuffers = [
+    reference.positionMantissas,
+    reference.radiusMantissas,
+    reference.jacobianMantissas,
+  ];
+  const exponentBuffers = [
+    reference.positionExponents,
+    reference.radiusExponents,
+    reference.jacobianExponents,
+  ];
+  if (!fullRangeBuffers.every((buffer) => buffer instanceof Float64Array)
+    || !exponentBuffers.every((buffer) => buffer instanceof Int32Array)) {
+    throw new TypeError('Reference orbit is missing full-range mantissa/exponent buffers.');
+  }
+  if (reference.positionMantissas.length !== (reference.steps + 1) * 3
+    || reference.positionExponents.length !== reference.steps + 1
+    || reference.radiusMantissas.length !== reference.steps + 1
+    || reference.radiusExponents.length !== reference.steps + 1
+    || reference.jacobianMantissas.length !== reference.steps * 9
+    || reference.jacobianExponents.length !== reference.steps) {
+    throw new RangeError('Full-range reference buffers do not match the declared step count.');
   }
 }
 
@@ -74,17 +96,36 @@ function normalizeMatrix(matrix) {
   return { mantissa: matrix.map((component) => component * factor), exponent2 };
 }
 
-function referenceConditioningRadius(reference, step) {
+function referenceRadiusLog2(reference, step) {
+  const mantissa = reference.radiusMantissas[step];
+  return mantissa === 0
+    ? Number.NEGATIVE_INFINITY
+    : Math.log2(Math.abs(mantissa)) + reference.radiusExponents[step];
+}
+
+function referenceConditioningLog2(reference, step) {
   const offset = step * 3;
-  const x = reference.positions[offset];
-  const z = reference.positions[offset + 2];
-  const polarRadius = Math.hypot(x, z);
-  if (step >= reference.steps) return Math.min(reference.radii[step], polarRadius);
-  const jacobian = reference.jacobians.subarray(step * 9, step * 9 + 9);
+  const positionExponent = reference.positionExponents[step];
+  const polarMantissa = Math.hypot(
+    reference.positionMantissas[offset],
+    reference.positionMantissas[offset + 2],
+  );
+  const polarLog2 = polarMantissa === 0
+    ? Number.NEGATIVE_INFINITY
+    : Math.log2(polarMantissa) + positionExponent;
+  const baseLog2 = Math.min(referenceRadiusLog2(reference, step), polarLog2);
+  if (step >= reference.steps) return baseLog2;
+  const jacobian = reference.jacobianMantissas.subarray(step * 9, step * 9 + 9);
   const upperBound = matrixNorm(jacobian);
   const lowerBound = minimumSingularValueLowerBound(jacobian);
   const conditioning = upperBound === 0 ? 0 : Math.min(1, lowerBound / upperBound);
-  return Math.min(reference.radii[step], polarRadius) * conditioning;
+  return conditioning === 0 ? Number.NEGATIVE_INFINITY : baseLog2 + Math.log2(conditioning);
+}
+
+function normalizedScalarFromLog2(log2Value) {
+  if (!Number.isFinite(log2Value)) return { mantissa: 0, exponent2: 0 };
+  const exponent2 = Math.floor(log2Value);
+  return { mantissa: 2 ** (log2Value - exponent2), exponent2 };
 }
 
 function packReferenceBlocks(reference) {
@@ -97,18 +138,28 @@ function packReferenceBlocks(reference) {
     let centerTransform = Array(9).fill(0);
     let maximumTransformNorm = 1;
     let maximumCenterNorm = 0;
-    let minimumRadius = Number.POSITIVE_INFINITY;
+    let minimumRadiusLog2 = Number.POSITIVE_INFINITY;
+    let fullRangeStep = false;
     for (let offset = 0; offset < length; offset += 1) {
       const step = start + offset;
-      const jacobian = Array.from(reference.jacobians.subarray(step * 9, step * 9 + 9));
+      const jacobianExponent = reference.jacobianExponents[step];
+      if (jacobianExponent < -100 || jacobianExponent > 100) {
+        fullRangeStep = true;
+        continue;
+      }
+      const jacobianScale = 2 ** jacobianExponent;
+      const jacobian = Array.from(
+        reference.jacobianMantissas.subarray(step * 9, step * 9 + 9),
+        (component) => component * jacobianScale,
+      );
       transform = multiplyMatrices(jacobian, transform);
       centerTransform = addMatrices(multiplyMatrices(jacobian, centerTransform), identityMatrix());
       maximumTransformNorm = Math.max(maximumTransformNorm, matrixNorm(transform));
       maximumCenterNorm = Math.max(maximumCenterNorm, matrixNorm(centerTransform));
-      minimumRadius = Math.min(
-        minimumRadius,
-        referenceConditioningRadius(reference, step),
-        referenceConditioningRadius(reference, step + 1),
+      minimumRadiusLog2 = Math.min(
+        minimumRadiusLog2,
+        referenceConditioningLog2(reference, step),
+        referenceConditioningLog2(reference, step + 1),
       );
     }
     const normalizedTransform = normalizeMatrix(transform);
@@ -125,7 +176,7 @@ function packReferenceBlocks(reference) {
     data[(textureBase + 6) * 4] = length;
     data[(textureBase + 6) * 4 + 1] = Math.log2(Math.max(maximumTransformNorm, Number.MIN_VALUE));
     data[(textureBase + 6) * 4 + 2] = Math.log2(Math.max(maximumCenterNorm, Number.MIN_VALUE));
-    data[(textureBase + 6) * 4 + 3] = Math.log2(Math.max(minimumRadius, Number.MIN_VALUE));
+    data[(textureBase + 6) * 4 + 3] = fullRangeStep ? -1e30 : minimumRadiusLog2;
   }
   return { data, blockCount, width: Math.max(1, blockCount * BLOCK_TEXELS) };
 }
@@ -133,12 +184,28 @@ function packReferenceBlocks(reference) {
 export function packReferenceOrbit(reference) {
   assertReference(reference);
   const positions = packSplitVectors(reference.positions);
+  const scaledPositions = new Float32Array((reference.steps + 1) * 4);
+  const orbitMeta = new Float32Array((reference.steps + 1) * 4);
   for (let step = 0; step <= reference.steps; step += 1) {
     positions.high[step * 4 + 3] = reference.radii[step];
-    positions.low[step * 4 + 3] = referenceConditioningRadius(reference, step);
+    const conditioning = normalizedScalarFromLog2(referenceConditioningLog2(reference, step));
+    positions.low[step * 4 + 3] = conditioning.exponent2 > -120
+      ? conditioning.mantissa * (2 ** conditioning.exponent2)
+      : 0;
+    const positionOffset = step * 3;
+    const textureOffset = step * 4;
+    scaledPositions[textureOffset] = reference.positionMantissas[positionOffset];
+    scaledPositions[textureOffset + 1] = reference.positionMantissas[positionOffset + 1];
+    scaledPositions[textureOffset + 2] = reference.positionMantissas[positionOffset + 2];
+    scaledPositions[textureOffset + 3] = reference.positionExponents[step];
+    orbitMeta[textureOffset] = reference.radiusMantissas[step];
+    orbitMeta[textureOffset + 1] = reference.radiusExponents[step];
+    orbitMeta[textureOffset + 2] = conditioning.mantissa;
+    orbitMeta[textureOffset + 3] = conditioning.exponent2;
   }
   const blocks = packReferenceBlocks(reference);
   const jacobianRows = new Float32Array(Math.max(1, reference.steps * 3) * 4);
+  const scaledJacobianRows = new Float32Array(Math.max(1, reference.steps * 3) * 4);
   for (let step = 0; step < reference.steps; step += 1) {
     for (let row = 0; row < 3; row += 1) {
       const textureOffset = (step * 3 + row) * 4;
@@ -146,6 +213,10 @@ export function packReferenceOrbit(reference) {
       jacobianRows[textureOffset] = reference.jacobians[matrixOffset];
       jacobianRows[textureOffset + 1] = reference.jacobians[matrixOffset + 1];
       jacobianRows[textureOffset + 2] = reference.jacobians[matrixOffset + 2];
+      scaledJacobianRows[textureOffset] = reference.jacobianMantissas[matrixOffset];
+      scaledJacobianRows[textureOffset + 1] = reference.jacobianMantissas[matrixOffset + 1];
+      scaledJacobianRows[textureOffset + 2] = reference.jacobianMantissas[matrixOffset + 2];
+      scaledJacobianRows[textureOffset + 3] = reference.jacobianExponents[step];
     }
   }
 
@@ -164,7 +235,10 @@ export function packReferenceOrbit(reference) {
     jacobianWidth: Math.max(1, reference.steps * 3),
     positionsHigh: positions.high,
     positionsLow: positions.low,
+    scaledPositions,
+    orbitMeta,
     jacobianRows,
+    scaledJacobianRows,
     blockData: blocks.data,
     blockCount: blocks.blockCount,
     blockWidth: blocks.width,
@@ -189,7 +263,10 @@ export function packReferenceSet(references) {
   const blockWidth = Math.max(...packed.map((reference) => reference.blockWidth));
   const positionsHigh = new Float32Array(positionWidth * count * 4);
   const positionsLow = new Float32Array(positionWidth * count * 4);
+  const scaledPositions = new Float32Array(positionWidth * count * 4);
+  const orbitMeta = new Float32Array(positionWidth * count * 4);
   const jacobianRows = new Float32Array(jacobianWidth * count * 4);
+  const scaledJacobianRows = new Float32Array(jacobianWidth * count * 4);
   const blockData = new Float32Array(blockWidth * count * 4);
   const steps = new Int32Array(MAX_REFERENCE_ORBITS);
   const blockCounts = new Int32Array(MAX_REFERENCE_ORBITS);
@@ -200,7 +277,10 @@ export function packReferenceSet(references) {
     const orbit = packed[index];
     copyTextureRow(positionsHigh, positionWidth, index, orbit.positionsHigh);
     copyTextureRow(positionsLow, positionWidth, index, orbit.positionsLow);
+    copyTextureRow(scaledPositions, positionWidth, index, orbit.scaledPositions);
+    copyTextureRow(orbitMeta, positionWidth, index, orbit.orbitMeta);
     copyTextureRow(jacobianRows, jacobianWidth, index, orbit.jacobianRows);
+    copyTextureRow(scaledJacobianRows, jacobianWidth, index, orbit.scaledJacobianRows);
     copyTextureRow(blockData, blockWidth, index, orbit.blockData);
     steps[index] = orbit.steps;
     blockCounts[index] = orbit.blockCount;
@@ -218,7 +298,10 @@ export function packReferenceSet(references) {
     blockWidth,
     positionsHigh,
     positionsLow,
+    scaledPositions,
+    orbitMeta,
     jacobianRows,
+    scaledJacobianRows,
     blockData,
     steps,
     blockCounts,

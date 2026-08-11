@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import Decimal from 'decimal.js';
 import { DecimalVector3 } from './DecimalVector3.js';
 import {
   computeLinearPerturbation,
@@ -27,10 +28,15 @@ describe('arbitrary-precision Mandelbulb foundation', () => {
       includeExact: true,
     });
     expect(reference.positions).toBeInstanceOf(Float64Array);
-    expect(reference.schemaVersion).toBe(1);
+    expect(reference.schemaVersion).toBe(2);
+    expect(reference.rangeEncoding).toBe('shared-binary-exponent');
     expect(reference.jacobianLayout).toBe('row-major-3x3');
     expect(reference.jacobians.length).toBe(reference.steps * 9);
     expect(reference.positions.length).toBe((reference.steps + 1) * 3);
+    expect(reference.positionMantissas.length).toBe(reference.positions.length);
+    expect(reference.positionExponents.length).toBe(reference.steps + 1);
+    expect(reference.jacobianMantissas.length).toBe(reference.jacobians.length);
+    expect(reference.jacobianExponents.length).toBe(reference.steps);
     expect(reference.exactOrbit.length).toBe(reference.positions.length);
     expect(reference.singularSteps).toBe(0);
   });
@@ -123,6 +129,28 @@ describe('arbitrary-precision Mandelbulb foundation', () => {
       jacobianPrecision: 'float64',
     });
     expect(reference.jacobianPrecision).toBe('float64');
+  });
+
+  it('retains a reference orbit and Jacobian far below binary64 range', () => {
+    const precisionDigits = 620;
+    const reference = computeReferenceOrbit({
+      center: { x: '1e-500', y: '-2e-500', z: '3e-500' },
+      precisionDigits,
+      iterations: 2,
+      jacobianPrecision: 'adaptive',
+    });
+    const DecimalType = Decimal.clone({ precision: precisionDigits });
+    const reconstructedX = new DecimalType(reference.positionMantissas[0].toPrecision(17))
+      .times(new DecimalType(2).pow(reference.positionExponents[0]));
+    const relativeError = reconstructedX.minus('1e-500').abs().dividedBy('1e-500');
+
+    expect(reference.positions[0]).toBe(0);
+    expect(reference.positionMantissas[0]).not.toBe(0);
+    expect(reference.positionExponents[0]).toBeLessThan(-1600);
+    expect(reference.jacobianMantissas.some((component) => component !== 0)).toBe(true);
+    expect(reference.jacobianExponents[0]).toBeLessThan(-10000);
+    expect(reference.fullRangeJacobianSteps).toBe(2);
+    expect(relativeError.lessThan('2e-14')).toBe(true);
   });
 
   it('refines a view-ray bracket onto the non-escaping side of the boundary', () => {

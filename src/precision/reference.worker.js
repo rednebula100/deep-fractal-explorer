@@ -76,7 +76,17 @@ self.addEventListener('message', (event) => {
     const durationMs = performance.now() - started;
     self.postMessage(
       { type: 'reference-complete', requestId, result: { ...result, durationMs } },
-      [result.positions.buffer, result.radii.buffer, result.jacobians.buffer],
+      [
+        result.positions.buffer,
+        result.radii.buffer,
+        result.jacobians.buffer,
+        result.positionMantissas.buffer,
+        result.positionExponents.buffer,
+        result.radiusMantissas.buffer,
+        result.radiusExponents.buffer,
+        result.jacobianMantissas.buffer,
+        result.jacobianExponents.buffer,
+      ],
     );
   } catch (error) {
     self.postMessage({

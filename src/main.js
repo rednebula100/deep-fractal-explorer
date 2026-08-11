@@ -155,7 +155,7 @@ async function buildSecondaryReferences({
         iterations: referenceIterations,
         includeExact: false,
         includeJacobians: true,
-        jacobianPrecision: 'float64',
+        jacobianPrecision: 'adaptive',
         refineSurface: {
           direction: controller.getReferenceTileDirection(localX, localY),
           scale,
@@ -170,7 +170,8 @@ async function buildSecondaryReferences({
       totalDurationMs += reference.durationMs;
       renderer.setReferenceOrbitSet(referencePool);
       referenceStatus.dataset.state = 'success';
-      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${referenceIterations} Jacobians each · ${totalDurationMs.toFixed(1)} ms total`;
+      const fullRangeSteps = referencePool.reduce((sum, orbit) => sum + orbit.fullRangeJacobianSteps, 0);
+      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${referenceIterations} Jacobians each · ${fullRangeSteps} full-range steps · ${totalDurationMs.toFixed(1)} ms total`;
       invalidate(false);
     } catch (error) {
       if (error?.name === 'AbortError') return;
@@ -226,7 +227,7 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
       iterations: referenceIterations,
       includeExact: false,
       includeJacobians: true,
-      jacobianPrecision: 'float64',
+      jacobianPrecision: 'adaptive',
       refineSurface: willUseExtendedRange ? {
         direction: controller.getReferenceDirection(),
         scale: controller.getScaleDecimal(precisionDigits),
@@ -259,6 +260,9 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
     reference.scaleDescriptor = controller.getScaleDescriptor();
     referencePool = [reference];
     const singularNote = reference.singularSteps ? ` · ${reference.singularSteps} singular` : '';
+    const fullRangeNote = reference.fullRangeJacobianSteps
+      ? ` · ${reference.fullRangeJacobianSteps} full-range steps`
+      : '';
     const refinementNote = reference.refinement
       ? reference.refinement.bracketed
         ? ` · boundary refined (${reference.refinement.arithmetic})`
@@ -274,7 +278,7 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
     }
     referenceStatus.dataset.state = reference.singularSteps ? 'error' : 'success';
     const gpuState = reference.singularSteps ? 'GPU rejected' : automatic ? 'GPU auto-rebased' : 'GPU reference ready';
-    referenceStatus.textContent = `${precisionDigits} digits · 1/5 references · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${singularNote}${refinementNote}`;
+    referenceStatus.textContent = `${precisionDigits} digits · 1/5 references · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${fullRangeNote}${singularNote}${refinementNote}`;
     if (!reference.singularSteps && (controller.deepZoomActive || controller.distance < 2.5e-3)) {
       void buildSecondaryReferences({
         buildId,

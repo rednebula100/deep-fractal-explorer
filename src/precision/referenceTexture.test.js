@@ -13,10 +13,13 @@ describe('GPU reference texture packing', () => {
     expect(packed.positionWidth).toBe(reference.steps + 1);
     expect(packed.positionsHigh.length).toBe((reference.steps + 1) * 4);
     expect(packed.positionsLow.length).toBe((reference.steps + 1) * 4);
+    expect(packed.scaledPositions.length).toBe((reference.steps + 1) * 4);
+    expect(packed.orbitMeta.length).toBe((reference.steps + 1) * 4);
     expect(packed.jacobianRows.length).toBe(Math.max(1, reference.steps * 3) * 4);
     expect(packed.jacobianRows[0]).toBeCloseTo(reference.jacobians[0], 5);
     expect(packed.jacobianRows[1]).toBeCloseTo(reference.jacobians[1], 5);
     expect(packed.jacobianRows[2]).toBeCloseTo(reference.jacobians[2], 5);
+    expect(packed.scaledJacobianRows[0]).toBeCloseTo(reference.jacobianMantissas[0], 5);
     expect(packed.positionsHigh[3]).toBeCloseTo(reference.radii[0], 6);
     expect(packed.positionsLow[3]).toBeLessThanOrEqual(packed.positionsHigh[3]);
     expect(packed.blockCount).toBe(1);
@@ -77,5 +80,23 @@ describe('GPU reference texture packing', () => {
     expect(packed.localOffsets[5]).toBeCloseTo(0.25, 5);
     const secondRow = packed.positionWidth * 4;
     expect(packed.positionsHigh[secondRow]).toBeCloseTo(second.positions[0], 5);
+  });
+
+  it('packs underflowed reference values with explicit binary exponents', () => {
+    const reference = computeReferenceOrbit({
+      center: { x: '1e-500', y: '-2e-500', z: '3e-500' },
+      precisionDigits: 620,
+      iterations: 2,
+      jacobianPrecision: 'adaptive',
+    });
+    const packed = packReferenceOrbit(reference);
+
+    expect(packed.positionsHigh[0]).toBe(0);
+    expect(packed.scaledPositions[0]).not.toBe(0);
+    expect(packed.scaledPositions[3]).toBeLessThan(-1600);
+    expect(packed.scaledJacobianRows[0]).not.toBe(0);
+    expect(packed.scaledJacobianRows[3]).toBeLessThan(-10000);
+    expect(packed.orbitMeta[0]).not.toBe(0);
+    expect(packed.orbitMeta[1]).toBeLessThan(-1600);
   });
 });
