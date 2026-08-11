@@ -143,7 +143,18 @@ async function buildSecondaryReferences({
         Math.hypot(candidateX - previousX, candidateY - previousY) > 0.18
       ))
     ));
-    if (!nextOffset) return;
+    if (!nextOffset) {
+      const fullRangeSteps = referencePool.reduce(
+        (sum, orbit) => sum + orbit.fullRangeJacobianSteps,
+        0,
+      );
+      const hierarchyLevels = Math.max(
+        ...referencePool.map((orbit) => Math.ceil(Math.log2(Math.max(1, orbit.steps)))),
+      );
+      referenceStatus.dataset.state = 'success';
+      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 atlas charts · stable GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${hierarchyLevels}-level HBLA/JET2 + orbit rebasing · ${fullRangeSteps} full-range steps · ${totalDurationMs.toFixed(1)} ms total`;
+      return;
+    }
     const [localX, localY] = nextOffset;
     requestedOffsets.push(nextOffset);
     const center = controller.getReferenceTileSeed(localX, localY, precisionDigits);
@@ -153,9 +164,10 @@ async function buildSecondaryReferences({
         localOrigin,
         precisionDigits,
         iterations: referenceIterations,
-        includeExact: false,
+        includeExact: true,
         includeJacobians: true,
         jacobianPrecision: 'adaptive',
+        rebaseOriginOrbit: referencePool[0].exactOrbit,
         refineSurface: {
           direction: controller.getReferenceTileDirection(localX, localY),
           scale,
@@ -174,7 +186,7 @@ async function buildSecondaryReferences({
       const hierarchyLevels = Math.max(
         ...referencePool.map((orbit) => Math.ceil(Math.log2(Math.max(1, orbit.steps)))),
       );
-      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${hierarchyLevels}-level HBLA/JET2 · ${referenceIterations} Jacobian + Hessian jets each · ${fullRangeSteps} full-range steps · ${totalDurationMs.toFixed(1)} ms total`;
+      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 atlas charts · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${hierarchyLevels}-level HBLA/JET2 + orbit rebasing · ${referenceIterations} jets each · ${fullRangeSteps} full-range steps · ${totalDurationMs.toFixed(1)} ms total`;
       invalidate(false);
     } catch (error) {
       if (error?.name === 'AbortError') return;
@@ -228,7 +240,7 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
       },
       precisionDigits,
       iterations: referenceIterations,
-      includeExact: false,
+      includeExact: true,
       includeJacobians: true,
       jacobianPrecision: 'adaptive',
       refineSurface: willUseExtendedRange ? {
@@ -267,7 +279,7 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
       ? ` · ${reference.fullRangeJacobianSteps} full-range steps`
       : '';
     const hierarchyNote = reference.steps > 1
-      ? ` · ${Math.ceil(Math.log2(reference.steps))}-level HBLA/JET2`
+      ? ` · ${Math.ceil(Math.log2(reference.steps))}-level HBLA/JET2/ATLAS`
       : '';
     const refinementNote = reference.refinement
       ? reference.refinement.bracketed
@@ -284,7 +296,7 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
     }
     referenceStatus.dataset.state = reference.singularSteps ? 'error' : 'success';
     const gpuState = reference.singularSteps ? 'GPU rejected' : automatic ? 'GPU auto-rebased' : 'GPU reference ready';
-    referenceStatus.textContent = `${precisionDigits} digits · 1/5 references · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${hierarchyNote}${fullRangeNote}${singularNote}${refinementNote}`;
+    referenceStatus.textContent = `${precisionDigits} digits · 1/5 atlas charts · ${reference.steps} Jacobians · ${gpuState} · ${reference.durationMs.toFixed(1)} ms${hierarchyNote}${fullRangeNote}${singularNote}${refinementNote}`;
     if (!reference.singularSteps && (controller.deepZoomActive || controller.distance < 2.5e-3)) {
       void buildSecondaryReferences({
         buildId,

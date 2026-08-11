@@ -34,6 +34,7 @@ export const fractalFragmentShader = /* glsl */ `
   uniform sampler2D uReferencePositionsHigh;
   uniform sampler2D uReferencePositionsLow;
   uniform sampler2D uReferencePositionsScaled;
+  uniform sampler2D uReferenceRebaseDeltas;
   uniform sampler2D uReferenceOrbitMeta;
   uniform sampler2D uReferenceJacobians;
   uniform sampler2D uReferenceJacobiansScaled;
@@ -318,6 +319,11 @@ export const fractalFragmentShader = /* glsl */ `
     return ScaledVector3(packed.xyz, packed.w);
   }
 
+  ScaledVector3 referenceRebaseDelta(int referenceIndex, int step) {
+    vec4 packed = texelFetch(uReferenceRebaseDeltas, ivec2(step, referenceIndex), 0);
+    return ScaledVector3(packed.xyz, packed.w);
+  }
+
   ScaledVector3 addScaledVectors(ScaledVector3 a, ScaledVector3 b) {
     if (all(equal(a.mantissa, vec3(0.0)))) return b;
     if (all(equal(b.mantissa, vec3(0.0)))) return a;
@@ -518,6 +524,62 @@ export const fractalFragmentShader = /* glsl */ `
     return log2(max(abs(value.mantissa), 1e-30)) + value.exponent;
   }
 
+  bool tryReferenceRebase(
+    int step,
+    vec3 localPoint,
+    float actualRadiusLog2,
+    bool forced,
+    inout int activeReference,
+    inout ScaledVector3 delta,
+    inout ScaledVector3 deltaCenter
+  ) {
+    if (uReferenceCount < 2) return false;
+    ScaledVector3 activeOrbitDelta = referenceRebaseDelta(activeReference, step);
+    float activeDeltaLog2 = scaledVectorLog2Length(delta);
+    float activePoleLog2 = referencePoleRadiusLog2(activeReference, step);
+    float bestScore = activeDeltaLog2 - activePoleLog2;
+    bool activeChartSafe = activeDeltaLog2 < activePoleLog2 - 2.0;
+    bool activeGlitchSafe = step == 0
+      || actualRadiusLog2 >= referenceRadiusLog2(activeReference, step) - 9.965784;
+    if (!activeChartSafe || !activeGlitchSafe) bestScore = 1e30;
+    int bestReference = activeReference;
+    ScaledVector3 bestDelta = delta;
+
+    for (int index = 0; index < MAX_REFERENCE_ORBITS; index++) {
+      if (index >= uReferenceCount) break;
+      if (index == activeReference || step > uReferenceStepsByOrbit[index]) continue;
+      ScaledVector3 candidateDelta = addScaledVectors(
+        delta,
+        subtractScaledVectors(activeOrbitDelta, referenceRebaseDelta(index, step))
+      );
+      float candidateDeltaLog2 = scaledVectorLog2Length(candidateDelta);
+      float candidatePoleLog2 = referencePoleRadiusLog2(index, step);
+      float candidateRadiusLog2 = referenceRadiusLog2(index, step);
+      float candidateActualRadiusLog2 = scaledVectorLog2Length(addScaledVectors(
+        referencePositionScaled(index, step),
+        candidateDelta
+      ));
+      bool chartSafe = candidateDeltaLog2 < candidatePoleLog2 - 2.0;
+      bool glitchSafe = step == 0
+        || candidateActualRadiusLog2 >= candidateRadiusLog2 - 9.965784;
+      float score = candidateDeltaLog2 - candidatePoleLog2;
+      float requiredGain = forced ? 0.25 : 1.0;
+      if (chartSafe && glitchSafe && score < bestScore - requiredGain) {
+        bestScore = score;
+        bestReference = index;
+        bestDelta = candidateDelta;
+      }
+    }
+
+    if (bestReference == activeReference) return false;
+    activeReference = bestReference;
+    delta = bestDelta;
+    deltaCenter = scaledVectorFromLocal(
+      localPoint - uReferenceLocalOffsets[activeReference] * uReferenceScaleRatio
+    );
+    return true;
+  }
+
   int selectReferenceOrbit(vec3 localPoint, int excludedReferenceA, int excludedReferenceB) {
     int selected = 0;
     float bestDistance = 1e30;
@@ -540,15 +602,16 @@ export const fractalFragmentShader = /* glsl */ `
     out float orbitTrap,
     out bool valid
   ) {
+    int activeReference = referenceIndex;
     ScaledVector3 deltaC = scaledVectorFromLocal(
-      localPoint - uReferenceLocalOffsets[referenceIndex] * uReferenceScaleRatio
+      localPoint - uReferenceLocalOffsets[activeReference] * uReferenceScaleRatio
     );
     ScaledVector3 delta = deltaC;
     ScaledScalar derivative = ScaledScalar(1.0, 0.0);
     float radiusLog2 = -1e30;
     orbitTrap = 10.0;
-    int referenceSteps = uReferenceStepsByOrbit[referenceIndex];
-    int referenceBlockLevelCount = uReferenceBlockLevelCounts[referenceIndex];
+    int referenceSteps = uReferenceStepsByOrbit[activeReference];
+    int referenceBlockLevelCount = uReferenceBlockLevelCounts[activeReference];
     valid = referenceSteps > 0;
     bool nonlinear = false;
 
@@ -564,7 +627,7 @@ export const fractalFragmentShader = /* glsl */ `
           int block = step / nominalLength;
           int blockCount = (referenceSteps + nominalLength - 1) / nominalLength;
           if (block >= blockCount) continue;
-          int textureRow = referenceIndex * MAX_BLA_LEVELS + level;
+          int textureRow = activeReference * MAX_BLA_LEVELS + level;
           vec4 blockMeta = texelFetch(
             uReferenceBlocks,
             ivec2(block * REFERENCE_BLOCK_TEXELS + 6, textureRow),
@@ -588,16 +651,16 @@ export const fractalFragmentShader = /* glsl */ `
             - 1.0
             + 2.0 * combinedBound;
           if (curvatureErrorLog2 < combinedBound - 10.0) {
-            delta = applyReferenceBlock(referenceIndex, level, block, delta, deltaC);
+            delta = applyReferenceBlock(activeReference, level, block, delta, deltaC);
             derivative = applyReferenceDerivativeBlock(
-              referenceIndex,
+              activeReference,
               level,
               block,
               derivative
             );
             step += blockLength;
             radiusLog2 = scaledVectorLog2Length(addScaledVectors(
-              referencePositionScaled(referenceIndex, step),
+              referencePositionScaled(activeReference, step),
               delta
             ));
             skipped = true;
@@ -606,12 +669,37 @@ export const fractalFragmentShader = /* glsl */ `
         }
       }
       if (skipped) continue;
-      ScaledVector3 reference = referencePositionScaled(referenceIndex, step);
+      ScaledVector3 reference = referencePositionScaled(activeReference, step);
       ScaledVector3 z = addScaledVectors(reference, delta);
       vec3 zFloat = scaledVectorToFloat(z);
       radiusLog2 = scaledVectorLog2Length(z);
       orbitTrap = min(orbitTrap, abs(length(zFloat.xy) - 0.55) + 0.18 * abs(zFloat.z));
       float referenceLog2 = scaledVectorLog2Length(reference);
+      float deltaLog2 = scaledVectorLog2Length(delta);
+      float poleRadiusLog2 = referencePoleRadiusLog2(activeReference, step);
+      bool rebasePressure = nonlinear
+        || radiusLog2 < referenceLog2 - 8.0
+        || deltaLog2 >= poleRadiusLog2 - 3.0;
+      if (rebasePressure && tryReferenceRebase(
+        step,
+        localPoint,
+        radiusLog2,
+        nonlinear || radiusLog2 < referenceLog2 - 9.965784,
+        activeReference,
+        delta,
+        deltaC
+      )) {
+        nonlinear = false;
+        referenceSteps = uReferenceStepsByOrbit[activeReference];
+        referenceBlockLevelCount = uReferenceBlockLevelCounts[activeReference];
+        reference = referencePositionScaled(activeReference, step);
+        z = addScaledVectors(reference, delta);
+        zFloat = scaledVectorToFloat(z);
+        radiusLog2 = scaledVectorLog2Length(z);
+        referenceLog2 = scaledVectorLog2Length(reference);
+        deltaLog2 = scaledVectorLog2Length(delta);
+        poleRadiusLog2 = referencePoleRadiusLog2(activeReference, step);
+      }
       if (step > 0 && radiusLog2 < referenceLog2 - 9.965784) {
         valid = false;
         break;
@@ -620,15 +708,13 @@ export const fractalFragmentShader = /* glsl */ `
       ScaledScalar radius = normalizeScaledScalar(length(z.mantissa), z.exponent);
       derivative = scaledDerivativeStepFromRadius(derivative, radius);
 
-      float deltaLog2 = scaledVectorLog2Length(delta);
-      float poleRadiusLog2 = referencePoleRadiusLog2(referenceIndex, step);
       bool withinCartesianChart = deltaLog2 < poleRadiusLog2 - 1.0;
       ScaledVector3 linearizedDelta = addScaledVectors(
-        applyScaledReferenceJacobian(referenceIndex, step, delta),
+        applyScaledReferenceJacobian(activeReference, step, delta),
         deltaC
       );
       float linearScaleLog2 = scaledVectorLog2Length(linearizedDelta);
-      float firstOrderErrorLog2 = referenceHessianEnvelopeLog2(referenceIndex, step)
+      float firstOrderErrorLog2 = referenceHessianEnvelopeLog2(activeReference, step)
         - 1.0
         + 2.0 * deltaLog2;
       bool firstOrderSafe = !nonlinear
@@ -639,13 +725,13 @@ export const fractalFragmentShader = /* glsl */ `
       } else if (!nonlinear && deltaLog2 < poleRadiusLog2 - 2.0) {
         bool jetValid;
         ScaledVector3 quadraticDelta = applyScaledReferenceQuadratic(
-          referenceIndex,
+          activeReference,
           step,
           delta,
           jetValid
         );
         ScaledVector3 secondOrderDelta = addScaledVectors(linearizedDelta, quadraticDelta);
-        float thirdOrderErrorLog2 = referenceThirdOrderEnvelopeLog2(referenceIndex, step)
+        float thirdOrderErrorLog2 = referenceThirdOrderEnvelopeLog2(activeReference, step)
           - 2.5849625
           + 3.0 * deltaLog2;
         bool secondOrderSafe = !nonlinear

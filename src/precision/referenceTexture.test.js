@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeReferenceOrbit } from './mandelbulbReference.js';
+import { computeReferenceOrbit, encodeReferenceOrbitDelta } from './mandelbulbReference.js';
 import {
   MAX_BLA_LEVELS,
   REFERENCE_BLOCK_TEXELS,
@@ -185,12 +185,18 @@ describe('GPU reference texture packing', () => {
       center: { x: '-0.18', y: '0.42', z: '0.11' },
       precisionDigits: 100,
       iterations: 9,
+      includeExact: true,
     });
     const second = computeReferenceOrbit({
       center: { x: '-0.17', y: '0.41', z: '0.12' },
       precisionDigits: 100,
       iterations: 6,
+      includeExact: true,
     });
+    const rebaseDelta = encodeReferenceOrbitDelta(second.exactOrbit, first.exactOrbit, 100);
+    second.rebaseDeltaMantissas = rebaseDelta.mantissas;
+    second.rebaseDeltaExponents = rebaseDelta.exponents;
+    second.rebaseDeltaLayout = 'xyz-relative-to-primary-orbit';
     first.localOffset = [0, 0, 0];
     second.localOffset = [1.2, -0.4, 0.25];
     const packed = packReferenceSet([first, second]);
@@ -209,6 +215,8 @@ describe('GPU reference texture packing', () => {
     expect(packed.localOffsets[5]).toBeCloseTo(0.25, 5);
     const secondRow = packed.positionWidth * 4;
     expect(packed.positionsHigh[secondRow]).toBeCloseTo(second.positions[0], 5);
+    expect(packed.rebaseDeltas[secondRow]).not.toBe(0);
+    expect(packed.rebaseDeltas[secondRow + 3]).toBeLessThan(0);
   });
 
   it('packs underflowed reference values with explicit binary exponents', () => {

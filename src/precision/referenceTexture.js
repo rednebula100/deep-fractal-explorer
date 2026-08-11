@@ -332,7 +332,16 @@ export function packReferenceOrbit(reference) {
   assertReference(reference);
   const positions = packSplitVectors(reference.positions);
   const scaledPositions = new Float32Array((reference.steps + 1) * 4);
+  const rebaseDeltas = new Float32Array((reference.steps + 1) * 4);
   const orbitMeta = new Float32Array((reference.steps + 1) * 4);
+  const hasRebaseDelta = reference.rebaseDeltaMantissas instanceof Float64Array
+    && reference.rebaseDeltaExponents instanceof Int32Array;
+  if (hasRebaseDelta && (
+    reference.rebaseDeltaMantissas.length !== (reference.steps + 1) * 3
+    || reference.rebaseDeltaExponents.length !== reference.steps + 1
+  )) {
+    throw new RangeError('Reference rebase buffers do not match the declared step count.');
+  }
   for (let step = 0; step <= reference.steps; step += 1) {
     positions.high[step * 4 + 3] = reference.radii[step];
     const poleRadius = normalizedScalarFromLog2(referencePoleRadiusLog2(reference, step));
@@ -345,6 +354,12 @@ export function packReferenceOrbit(reference) {
     scaledPositions[textureOffset + 1] = reference.positionMantissas[positionOffset + 1];
     scaledPositions[textureOffset + 2] = reference.positionMantissas[positionOffset + 2];
     scaledPositions[textureOffset + 3] = reference.positionExponents[step];
+    if (hasRebaseDelta) {
+      rebaseDeltas[textureOffset] = reference.rebaseDeltaMantissas[positionOffset];
+      rebaseDeltas[textureOffset + 1] = reference.rebaseDeltaMantissas[positionOffset + 1];
+      rebaseDeltas[textureOffset + 2] = reference.rebaseDeltaMantissas[positionOffset + 2];
+      rebaseDeltas[textureOffset + 3] = reference.rebaseDeltaExponents[step];
+    }
     orbitMeta[textureOffset] = reference.radiusMantissas[step];
     orbitMeta[textureOffset + 1] = reference.radiusExponents[step];
     orbitMeta[textureOffset + 2] = poleRadius.mantissa;
@@ -384,6 +399,7 @@ export function packReferenceOrbit(reference) {
     positionsHigh: positions.high,
     positionsLow: positions.low,
     scaledPositions,
+    rebaseDeltas,
     orbitMeta,
     jacobianRows,
     scaledJacobianRows,
@@ -426,6 +442,13 @@ export function packReferenceSet(references) {
   if (!Array.isArray(references) || references.length === 0 || references.length > MAX_REFERENCE_ORBITS) {
     throw new RangeError(`Reference sets must contain between 1 and ${MAX_REFERENCE_ORBITS} orbits.`);
   }
+  for (let index = 1; index < references.length; index += 1) {
+    if (!(references[index].rebaseDeltaMantissas instanceof Float64Array)
+      || !(references[index].rebaseDeltaExponents instanceof Int32Array)
+      || references[index].rebaseDeltaLayout !== 'xyz-relative-to-primary-orbit') {
+      throw new TypeError('Secondary references require full-range deltas from the primary orbit.');
+    }
+  }
   const packed = references.map((reference) => {
     const cached = packedReferenceCache.get(reference);
     if (cached) return cached;
@@ -443,6 +466,7 @@ export function packReferenceSet(references) {
   const positionsHigh = new Float32Array(positionWidth * count * 4);
   const positionsLow = new Float32Array(positionWidth * count * 4);
   const scaledPositions = new Float32Array(positionWidth * count * 4);
+  const rebaseDeltas = new Float32Array(positionWidth * count * 4);
   const orbitMeta = new Float32Array(positionWidth * count * 4);
   const jacobianRows = new Float32Array(jacobianWidth * count * 4);
   const scaledJacobianRows = new Float32Array(jacobianWidth * count * 4);
@@ -458,6 +482,7 @@ export function packReferenceSet(references) {
     copyTextureRow(positionsHigh, positionWidth, index, orbit.positionsHigh);
     copyTextureRow(positionsLow, positionWidth, index, orbit.positionsLow);
     copyTextureRow(scaledPositions, positionWidth, index, orbit.scaledPositions);
+    copyTextureRow(rebaseDeltas, positionWidth, index, orbit.rebaseDeltas);
     copyTextureRow(orbitMeta, positionWidth, index, orbit.orbitMeta);
     copyTextureRow(jacobianRows, jacobianWidth, index, orbit.jacobianRows);
     copyTextureRow(scaledJacobianRows, jacobianWidth, index, orbit.scaledJacobianRows);
@@ -483,6 +508,7 @@ export function packReferenceSet(references) {
     positionsHigh,
     positionsLow,
     scaledPositions,
+    rebaseDeltas,
     orbitMeta,
     jacobianRows,
     scaledJacobianRows,
