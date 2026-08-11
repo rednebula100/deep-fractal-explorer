@@ -1,6 +1,49 @@
 import { describe, expect, it } from 'vitest';
 import { computeReferenceOrbit } from './mandelbulbReference.js';
-import { packReferenceOrbit, packReferenceSet } from './referenceTexture.js';
+import {
+  MAX_BLA_LEVELS,
+  REFERENCE_BLOCK_TEXELS,
+  packReferenceOrbit,
+  packReferenceSet,
+} from './referenceTexture.js';
+
+function hierarchyElementCount(stepCount) {
+  let count = stepCount;
+  let total = 0;
+  while (count > 1) {
+    count = Math.ceil(count / 2);
+    total += count;
+  }
+  return total;
+}
+
+function packedMatrix(packed, level, block, matrixOffset) {
+  const base = level * packed.blockWidth * 4
+    + (block * REFERENCE_BLOCK_TEXELS + matrixOffset) * 4;
+  const exponent2 = packed.blockData[base + 3];
+  const scale = 2 ** exponent2;
+  return [0, 1, 2].flatMap((row) => [0, 1, 2].map((column) => (
+    packed.blockData[base + row * 4 + column] * scale
+  )));
+}
+
+function applyMatrix(matrix, vector) {
+  return [0, 1, 2].map((row) => (
+    matrix[row * 3] * vector[0]
+    + matrix[row * 3 + 1] * vector[1]
+    + matrix[row * 3 + 2] * vector[2]
+  ));
+}
+
+function multiplyMatrices(a, b) {
+  return Array.from({ length: 9 }, (_, index) => {
+    const row = Math.floor(index / 3);
+    const column = index % 3;
+    return [0, 1, 2].reduce((sum, inner) => (
+      sum + a[row * 3 + inner] * b[inner * 3 + column]
+    ), 0);
+  });
+}
 
 describe('GPU reference texture packing', () => {
   it('packs split reference positions and row-major Jacobians', () => {
@@ -22,12 +65,13 @@ describe('GPU reference texture packing', () => {
     expect(packed.scaledJacobianRows[0]).toBeCloseTo(reference.jacobianMantissas[0], 5);
     expect(packed.positionsHigh[3]).toBeCloseTo(reference.radii[0], 6);
     expect(packed.positionsLow[3]).toBeLessThanOrEqual(packed.positionsHigh[3]);
-    expect(packed.blockCount).toBe(1);
-    expect(packed.blockSize).toBe(8);
-    expect(packed.blockData.length).toBe(packed.blockWidth * 4);
+    expect(packed.blockCount).toBe(hierarchyElementCount(reference.steps));
+    expect(packed.blockLevelCount).toBe(Math.ceil(Math.log2(reference.steps)));
+    expect(packed.blockWidth).toBe(Math.ceil(reference.steps / 2) * REFERENCE_BLOCK_TEXELS);
+    expect(packed.blockData.length).toBe(packed.blockWidth * packed.blockHeight * 4);
   });
 
-  it('packs eight-step affine transforms for safe deep-orbit skipping', () => {
+  it('packs a power-of-two hierarchy for largest-valid deep-orbit skipping', () => {
     const reference = computeReferenceOrbit({
       center: { x: '-0.18', y: '0.42', z: '0.11' },
       precisionDigits: 100,
@@ -35,11 +79,82 @@ describe('GPU reference texture packing', () => {
       jacobianPrecision: 'float64',
     });
     const packed = packReferenceOrbit(reference);
-    expect(packed.blockCount).toBe(Math.ceil(reference.steps / 8));
-    expect(packed.blockData[24]).toBe(8);
+    expect(packed.blockCount).toBe(hierarchyElementCount(reference.steps));
+    expect(packed.blockLevelCount).toBe(5);
+    expect(packed.blockData[24]).toBe(2);
     expect(Number.isFinite(packed.blockData[25])).toBe(true);
     expect(Number.isFinite(packed.blockData[26])).toBe(true);
     expect(Number.isFinite(packed.blockData[27])).toBe(true);
+    const eightStepMeta = 2 * packed.blockWidth * 4 + 6 * 4;
+    expect(packed.blockData[eightStepMeta]).toBe(8);
+    let prefixTransform = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    let prefixCenter = Array(9).fill(0);
+    let maximumTransform = 1;
+    let maximumCenter = 0;
+    for (let step = 0; step < 8; step += 1) {
+      const jacobian = Array.from(reference.jacobians.subarray(step * 9, step * 9 + 9));
+      prefixTransform = multiplyMatrices(jacobian, prefixTransform);
+      prefixCenter = multiplyMatrices(jacobian, prefixCenter)
+        .map((component, index) => component + (index % 4 === 0 ? 1 : 0));
+      maximumTransform = Math.max(maximumTransform, Math.hypot(...prefixTransform));
+      maximumCenter = Math.max(maximumCenter, Math.hypot(...prefixCenter));
+    }
+    expect(packed.blockData[eightStepMeta + 1]).toBeGreaterThanOrEqual(Math.log2(maximumTransform) - 1e-5);
+    expect(packed.blockData[eightStepMeta + 2]).toBeGreaterThanOrEqual(Math.log2(maximumCenter) - 1e-5);
+    const topMeta = (packed.blockLevelCount - 1) * packed.blockWidth * 4 + 6 * 4;
+    expect(packed.blockData[topMeta]).toBe(reference.steps);
+  });
+
+  it('matches step-by-step delta and derivative recurrences after a hierarchy skip', () => {
+    const reference = computeReferenceOrbit({
+      center: { x: '-0.18', y: '0.42', z: '0.11' },
+      precisionDigits: 120,
+      iterations: 8,
+      jacobianPrecision: 'float64',
+    });
+    const packed = packReferenceOrbit(reference);
+    const deltaCenter = [2e-7, -1e-7, 0.5e-7];
+    const initialDelta = [...deltaCenter];
+    let expectedDelta = [...initialDelta];
+    let expectedDerivative = 1;
+    for (let step = 0; step < 2; step += 1) {
+      const jacobian = Array.from(reference.jacobians.subarray(step * 9, step * 9 + 9));
+      expectedDelta = applyMatrix(jacobian, expectedDelta)
+        .map((component, axis) => component + deltaCenter[axis]);
+      expectedDerivative = 8 * (reference.radii[step] ** 7) * expectedDerivative + 1;
+    }
+
+    const transform = packedMatrix(packed, 0, 0, 0);
+    const centerTransform = packedMatrix(packed, 0, 0, 3);
+    const actualDelta = applyMatrix(transform, initialDelta)
+      .map((component, axis) => component + applyMatrix(centerTransform, deltaCenter)[axis]);
+    const derivativeBase = 7 * 4;
+    const derivativeTransform = packed.blockData[derivativeBase]
+      * (2 ** packed.blockData[derivativeBase + 1]);
+    const derivativeCenter = packed.blockData[derivativeBase + 2]
+      * (2 ** packed.blockData[derivativeBase + 3]);
+    const actualDerivative = derivativeTransform + derivativeCenter;
+
+    for (let axis = 0; axis < 3; axis += 1) {
+      expect(actualDelta[axis]).toBeCloseTo(expectedDelta[axis], 12);
+    }
+    expect(actualDerivative).toBeCloseTo(expectedDerivative, 6);
+  });
+
+  it('keeps a 512-step hierarchy within the WebGL 2 minimum texture width', () => {
+    const reference = computeReferenceOrbit({
+      center: { x: '0', y: '0', z: '0' },
+      precisionDigits: 100,
+      iterations: 512,
+      jacobianPrecision: 'float64',
+    });
+    const packed = packReferenceOrbit(reference);
+
+    expect(reference.steps).toBe(512);
+    expect(packed.blockLevelCount).toBe(MAX_BLA_LEVELS);
+    expect(packed.blockWidth).toBe(2048);
+    expect(packed.blockWidth).toBeLessThanOrEqual(2048);
+    expect(packed.blockCount).toBe(hierarchyElementCount(reference.steps));
   });
 
   it('reconstructs reference components more accurately than one float', () => {
@@ -75,6 +190,9 @@ describe('GPU reference texture packing', () => {
     expect(packed.positionsHigh.length).toBe(packed.positionWidth * packed.count * 4);
     expect(packed.steps[0]).toBe(first.steps);
     expect(packed.steps[1]).toBe(second.steps);
+    expect(packed.blockHeight).toBe(packed.count * MAX_BLA_LEVELS);
+    expect(packed.blockLevelCounts[0]).toBe(Math.ceil(Math.log2(first.steps)));
+    expect(packed.blockLevelCounts[1]).toBe(Math.ceil(Math.log2(second.steps)));
     expect(packed.localOffsets[3]).toBeCloseTo(1.2, 5);
     expect(packed.localOffsets[4]).toBeCloseTo(-0.4, 5);
     expect(packed.localOffsets[5]).toBeCloseTo(0.25, 5);
@@ -98,5 +216,9 @@ describe('GPU reference texture packing', () => {
     expect(packed.scaledJacobianRows[3]).toBeLessThan(-10000);
     expect(packed.orbitMeta[0]).not.toBe(0);
     expect(packed.orbitMeta[1]).toBeLessThan(-1600);
+    expect(packed.blockLevelCount).toBe(1);
+    expect(packed.blockData[3]).toBeLessThan(-20000);
+    expect(packed.blockData[27]).toBeGreaterThan(-1e30);
+    expect(packed.blockData[29]).toBeLessThan(-20000);
   });
 });

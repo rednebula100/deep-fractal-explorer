@@ -51,10 +51,9 @@ export const fractalFragmentShader = /* glsl */ `
   uniform int uArbitraryDepth;
   uniform int uDiagnosticMode;
   uniform int uReferenceSteps;
-  uniform int uReferenceBlockCount;
   uniform int uReferenceCount;
   uniform int uReferenceStepsByOrbit[5];
-  uniform int uReferenceBlockCounts[5];
+  uniform int uReferenceBlockLevelCounts[5];
   uniform float uTime;
   uniform float uPower;
   uniform float uDistortion;
@@ -84,8 +83,8 @@ export const fractalFragmentShader = /* glsl */ `
   const int MAX_RAY_STEPS = 512;
   const int MAX_ORBIT_STEPS = 384;
   const int MAX_PERTURB_OPERATIONS = 192;
-  const int REFERENCE_BLOCK_SIZE = 8;
-  const int REFERENCE_BLOCK_TEXELS = 7;
+  const int MAX_BLA_LEVELS = 9;
+  const int REFERENCE_BLOCK_TEXELS = 8;
   const int MAX_REFERENCE_ORBITS = 5;
   const int MAX_XRAY_STEPS = 160;
   const float BAILOUT = 4.0;
@@ -378,10 +377,16 @@ export const fractalFragmentShader = /* glsl */ `
     return packed.x == 0.0 ? -1e30 : log2(abs(packed.x)) + packed.y;
   }
 
-  ScaledVector3 applyScaledMatrixRows(int referenceIndex, int rowOffset, ScaledVector3 value) {
-    vec4 packedRow0 = texelFetch(uReferenceBlocks, ivec2(rowOffset, referenceIndex), 0);
-    vec3 row1 = texelFetch(uReferenceBlocks, ivec2(rowOffset + 1, referenceIndex), 0).xyz;
-    vec3 row2 = texelFetch(uReferenceBlocks, ivec2(rowOffset + 2, referenceIndex), 0).xyz;
+  ScaledVector3 applyScaledMatrixRows(
+    int referenceIndex,
+    int level,
+    int rowOffset,
+    ScaledVector3 value
+  ) {
+    int textureRow = referenceIndex * MAX_BLA_LEVELS + level;
+    vec4 packedRow0 = texelFetch(uReferenceBlocks, ivec2(rowOffset, textureRow), 0);
+    vec3 row1 = texelFetch(uReferenceBlocks, ivec2(rowOffset + 1, textureRow), 0).xyz;
+    vec3 row2 = texelFetch(uReferenceBlocks, ivec2(rowOffset + 2, textureRow), 0).xyz;
     return normalizeScaledVector(vec3(
       dot(packedRow0.xyz, value.mantissa),
       dot(row1, value.mantissa),
@@ -391,13 +396,24 @@ export const fractalFragmentShader = /* glsl */ `
 
   ScaledVector3 applyReferenceBlock(
     int referenceIndex,
+    int level,
     int block,
     ScaledVector3 delta,
     ScaledVector3 deltaCenter
   ) {
     int textureOffset = block * REFERENCE_BLOCK_TEXELS;
-    ScaledVector3 transformedDelta = applyScaledMatrixRows(referenceIndex, textureOffset, delta);
-    ScaledVector3 transformedCenter = applyScaledMatrixRows(referenceIndex, textureOffset + 3, deltaCenter);
+    ScaledVector3 transformedDelta = applyScaledMatrixRows(
+      referenceIndex,
+      level,
+      textureOffset,
+      delta
+    );
+    ScaledVector3 transformedCenter = applyScaledMatrixRows(
+      referenceIndex,
+      level,
+      textureOffset + 3,
+      deltaCenter
+    );
     return addScaledVectors(transformedDelta, transformedCenter);
   }
 
@@ -420,6 +436,24 @@ export const fractalFragmentShader = /* glsl */ `
 
   ScaledScalar multiplyScaledScalars(ScaledScalar a, ScaledScalar b) {
     return normalizeScaledScalar(a.mantissa * b.mantissa, a.exponent + b.exponent);
+  }
+
+  ScaledScalar applyReferenceDerivativeBlock(
+    int referenceIndex,
+    int level,
+    int block,
+    ScaledScalar derivative
+  ) {
+    int textureOffset = block * REFERENCE_BLOCK_TEXELS;
+    int textureRow = referenceIndex * MAX_BLA_LEVELS + level;
+    vec4 packed = texelFetch(
+      uReferenceBlocks,
+      ivec2(textureOffset + 7, textureRow),
+      0
+    );
+    ScaledScalar transform = ScaledScalar(packed.x, packed.y);
+    ScaledScalar center = ScaledScalar(packed.z, packed.w);
+    return addScaledScalars(multiplyScaledScalars(transform, derivative), center);
   }
 
   ScaledScalar scaledDerivativeStepFromRadius(ScaledScalar derivative, ScaledScalar radius) {
@@ -468,19 +502,26 @@ export const fractalFragmentShader = /* glsl */ `
     float radiusLog2 = -1e30;
     orbitTrap = 10.0;
     int referenceSteps = uReferenceStepsByOrbit[referenceIndex];
-    int referenceBlockCount = uReferenceBlockCounts[referenceIndex];
+    int referenceBlockLevelCount = uReferenceBlockLevelCounts[referenceIndex];
     valid = referenceSteps > 0;
     bool nonlinear = false;
 
     int step = 0;
     for (int operation = 0; operation < MAX_PERTURB_OPERATIONS; operation++) {
       if (step > referenceSteps || step >= uOrbitIterations) break;
-      if (!nonlinear && step % REFERENCE_BLOCK_SIZE == 0) {
-        int block = step / REFERENCE_BLOCK_SIZE;
-        if (block < referenceBlockCount) {
+      bool skipped = false;
+      if (!nonlinear) {
+        for (int level = MAX_BLA_LEVELS - 1; level >= 0; level--) {
+          if (level >= referenceBlockLevelCount) continue;
+          int nominalLength = 1 << (level + 1);
+          if (step % nominalLength != 0) continue;
+          int block = step / nominalLength;
+          int blockCount = (referenceSteps + nominalLength - 1) / nominalLength;
+          if (block >= blockCount) continue;
+          int textureRow = referenceIndex * MAX_BLA_LEVELS + level;
           vec4 blockMeta = texelFetch(
             uReferenceBlocks,
-            ivec2(block * REFERENCE_BLOCK_TEXELS + 6, referenceIndex),
+            ivec2(block * REFERENCE_BLOCK_TEXELS + 6, textureRow),
             0
           );
           int blockLength = int(blockMeta.x + 0.5);
@@ -490,23 +531,24 @@ export const fractalFragmentShader = /* glsl */ `
           bool withinBudget = step + blockLength <= referenceSteps
             && step + blockLength <= uOrbitIterations;
           if (withinBudget && combinedBound < blockMeta.w - 12.0) {
-            delta = applyReferenceBlock(referenceIndex, block, delta, deltaC);
-            for (int blockStep = 0; blockStep < REFERENCE_BLOCK_SIZE; blockStep++) {
-              if (blockStep >= blockLength) break;
-              derivative = scaledDerivativeStepFromRadius(
-                derivative,
-                referenceRadiusScaled(referenceIndex, step + blockStep)
-              );
-            }
+            delta = applyReferenceBlock(referenceIndex, level, block, delta, deltaC);
+            derivative = applyReferenceDerivativeBlock(
+              referenceIndex,
+              level,
+              block,
+              derivative
+            );
             step += blockLength;
             radiusLog2 = scaledVectorLog2Length(addScaledVectors(
               referencePositionScaled(referenceIndex, step),
               delta
             ));
-            continue;
+            skipped = true;
+            break;
           }
         }
       }
+      if (skipped) continue;
       ScaledVector3 reference = referencePositionScaled(referenceIndex, step);
       ScaledVector3 z = addScaledVectors(reference, delta);
       vec3 zFloat = scaledVectorToFloat(z);
