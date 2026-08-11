@@ -122,13 +122,26 @@ The fixed corner pool and disabled deep pan have now been replaced:
 - The diagnostic pass runs again after each accepted secondary reference. This directs later work at unresolved glitches instead of spending all four references on fixed corners.
 - A failed nearest orbit retries the next two closest references. This turns critical-orbit conditioning from an all-or-nothing visual hole into a selective fallback cost paid only by already-invalid samples.
 
-The current interactive cap is still 320 reference steps, and nonlinear continuations have a 192-operation safety budget. The axis-conditioning gate is deliberately conservative but is not yet a formal interval-arithmetic Hessian proof. References still store orbit positions and Jacobians through split float32 texture components, so this milestone greatly reduces visible failure regions but does not prove unrestricted correctness at every location.
+## P-XR-FR full-range reference milestone
+
+The remaining numeric-range wall inside the reference itself is now removed:
+
+- Every Decimal reference position, radius, and `3x3` Jacobian is encoded as a shared binary exponent plus normalized mantissas before it leaves the worker. The legacy Float64 payload remains only for the shallower compatibility path.
+- The decimal-to-binary conversion uses normalized exponentiation by squaring instead of multiplying a large decimal exponent by `log2(10)`. A `1e-500` reference reconstructs at roughly `1e-15` relative error before the final GPU float32 upload.
+- Jacobian generation is adaptive: ordinary orbit steps retain the faster float64 automatic-differentiation path, while tiny or near-axis steps use Decimal dual arithmetic and increment a visible full-range-step diagnostic.
+- The GPU reads reference positions, radii, conditioning radii, and Jacobians in exponent-separated form. Escape, collapse, conditioning, derivative, and distance-estimator comparisons stay in scaled or log space.
+- Nonlinear continuation now evaluates homogeneous Power 8 directly on scaled vectors, so it no longer rejects a sample merely because its reference or delta exponent is below the float32 range.
+- Affine BLA blocks remain the fast path when their matrices are safely reconstructible. A block containing an extreme-range Jacobian is conservatively disabled and falls back to exact per-step scaled recurrence.
+
+The current interactive cap is still 320 reference steps, and nonlinear continuations have a 192-operation safety budget. The axis-conditioning gate is deliberately conservative but is not yet a formal interval-arithmetic Hessian proof. Texture mantissas are ultimately float32, so this milestone removes exponent-range underflow but does not prove unrestricted correctness at every location.
 
 ## Research sources
 
 - [Daniel White's original Mandelbulb account and deep-zoom examples](https://www.skytopia.com/project/fractal/mandelbulb.html)
 - [Claude Heiland-Allen, perturbation chapter and reference-orbit method](https://mathr.co.uk/mandelbrot/book-draft-2014-03-13-web.pdf)
 - [Claude Heiland-Allen, deep zoom rescaling, glitch detection, and series practice](https://www.mathr.co.uk/blog/2021-05-14_deep_zoom_theory_and_practice.html)
+- [Claude Heiland-Allen, perturbation overview and reference/delta split](https://mathr.co.uk/web/m-perturbation.html)
+- [Fraktaler 3, BLA lookup, singular-value validity, and critical references](https://fraktaler.mathr.co.uk/fraktaler-3-1.2.html)
 - [Claude Heiland-Allen, rebasing and non-conformal BLA construction](https://www.mathr.co.uk/web/deep-zoom.html)
 - [Claude Heiland-Allen, multi-reference perturbation glitch study](https://mathr.co.uk/blog/2014-03-31_perturbation_glitches.html)
 - [Kalles Fraktaler manual, automatic glitch correction and reference selection](https://mathr.co.uk/kf/manual.html)

@@ -34,9 +34,9 @@ A real-time Mandelbulb explorer built for calm, continuous dives instead of nois
 | FP32 | Normal navigation | Fast general-power Mandelbulb | World-space float precision |
 | DF48 | Power 8, distance `< 2.5e-4` | High/low coordinate arithmetic and stable local rays | Practical deep exploration, not arbitrary precision |
 | P-DF48 | Power 8, distortion 1, deep reference available | BigFloat CPU reference plus first-order GPU Jacobian deltas | Experimental float delta path; not yet hundreds of digits |
-| P-XR×1…5 | Power 8, boundary-refined deep reference active | Exponent-separated local camera, streamed reference pool, nonlinear delta continuation, log-distance ray marching | 500-digit coordinate range is tested; visible accuracy remains bounded by the finite orbit budget and conservative patch gates |
+| P-XR-FR×1…5 | Power 8, boundary-refined deep reference active | Full-range reference orbits and Jacobians, exponent-separated local camera, streamed references, nonlinear continuation, log-distance marching | 500-digit reference and delta range is tested; visible accuracy remains bounded by the finite orbit budget and conservative patch gates |
 
-The P-XR path keeps the camera anchor as decimal strings and stores view scale as a normalized mantissa plus a base-2 exponent, so the camera does not stop when JavaScript numbers underflow. A worker first locks the center ray to the non-escaping side of the boundary. The GPU then measures invalid rays on a small diagnostic grid and the worker places each next reference where glitches remain, without blocking interaction. Their positions, Jacobians, and affine skip tables occupy separate texture rows; invalid samples retry the next-nearest orbit before being rejected. When a delta outgrows the conservative linear/axis-conditioning radius, the GPU continues with `F(Z + delta) - F(Z) + deltaC` instead of reconstructing the hundreds-of-digits coordinate in float32. This is a real extended-range renderer, but it is not a proof of unlimited correct geometry: the orbit and operation budgets remain finite. See [the deep-zoom design note](docs/DEEP_ZOOM.md).
+The P-XR-FR path keeps camera anchors as decimal strings and encodes view scale, reference positions, radii, Jacobians, deltas, and derivatives as normalized mantissas plus base-2 exponents. Values no longer disappear merely because they fall below binary64 or float32 range. The worker locks the center ray to the non-escaping side of the boundary and switches from fast float64 Jacobians to Decimal Jacobians only around critical, tiny orbit steps. GPU feedback places additional references where glitches remain, without blocking interaction. Invalid samples retry nearby orbits, and nonlinear continuation evaluates `F(Z + delta) - F(Z) + deltaC` without reconstructing a deep coordinate in ordinary float32. This is a real extended-range renderer, but it is not a proof of unlimited correct geometry: orbit and operation budgets remain finite. See [the deep-zoom design note](docs/DEEP_ZOOM.md).
 
 ## Run locally
 
@@ -68,7 +68,7 @@ npm run check
 - `H`: hide or show the interface
 
 Power 8 is the optimized and deep-precision path. Other powers remain available in FP32 for exploration.
-At P-XR depths, orbit rotation, zoom, and right-drag panning stay available. Panning moves immediately in reference-relative local coordinates; after input settles, a Decimal anchor is computed off-thread and committed only if the view has not moved again.
+At P-XR-FR depths, orbit rotation, zoom, and right-drag panning stay available. Panning moves immediately in reference-relative local coordinates; after input settles, a Decimal anchor is computed off-thread and committed only if the view has not moved again.
 
 ## Performance model
 

@@ -176,11 +176,20 @@ export function powerEightWithJacobian(vector, DecimalType) {
     .plus(vector[1].times(vector[1]))
     .plus(vector[2].times(vector[2]));
   const radialSquared = vector[0].times(vector[0]).plus(vector[2].times(vector[2]));
-  if (radiusSquared.isZero() || radialSquared.isZero()) {
+  if (radiusSquared.isZero()) {
+    return {
+      value: powerEightDecimal(vector, DecimalType),
+      jacobian: Array.from({ length: 9 }, () => new DecimalType(0)),
+      singular: false,
+      critical: true,
+    };
+  }
+  if (radialSquared.isZero()) {
     return {
       value: powerEightDecimal(vector, DecimalType),
       jacobian: Array.from({ length: 9 }, () => new DecimalType(0)),
       singular: true,
+      critical: false,
     };
   }
 
@@ -208,6 +217,7 @@ export function powerEightWithJacobian(vector, DecimalType) {
     value: output.map((component) => component.value),
     jacobian: output.flatMap((component) => component.gradient),
     singular: false,
+    critical: false,
   };
 }
 
@@ -234,8 +244,11 @@ export function powerEightWithJacobianNumber(vector) {
   const numeric = vector.map(Number);
   const radiusSquared = numeric[0] ** 2 + numeric[1] ** 2 + numeric[2] ** 2;
   const radialSquared = numeric[0] ** 2 + numeric[2] ** 2;
-  if (radiusSquared === 0 || radialSquared === 0) {
-    return { jacobian: Array(9).fill(0), singular: true };
+  if (radiusSquared === 0) {
+    return { jacobian: Array(9).fill(0), singular: false, critical: true };
+  }
+  if (radialSquared === 0) {
+    return { jacobian: Array(9).fill(0), singular: true, critical: false };
   }
 
   const x = numberDualVariable(numeric[0], 0);
@@ -258,7 +271,7 @@ export function powerEightWithJacobianNumber(vector) {
     numberDualMultiply(radius8, theta[0]),
     numberDualMultiply(radius8, numberDualMultiply(theta[1], phi[0])),
   ];
-  return { jacobian: output.flatMap((component) => component.gradient), singular: false };
+  return { jacobian: output.flatMap((component) => component.gradient), singular: false, critical: false };
 }
 
 function vectorRadius(vector) {
@@ -271,6 +284,95 @@ function appendVector(target, vector) {
 
 function appendExactVector(target, vector) {
   target.push(vector[0].toString(), vector[1].toString(), vector[2].toString());
+}
+
+function multiplyBinaryParts(a, b) {
+  if (a.mantissa === 0 || b.mantissa === 0) return { mantissa: 0, exponent2: 0 };
+  let mantissa = a.mantissa * b.mantissa;
+  let exponent2 = a.exponent2 + b.exponent2;
+  const magnitude = Math.abs(mantissa);
+  if (magnitude < 0.5) {
+    mantissa *= 2;
+    exponent2 -= 1;
+  } else if (magnitude >= 1) {
+    mantissa *= 0.5;
+    exponent2 += 1;
+  }
+  return { mantissa, exponent2 };
+}
+
+function powerOfTenBinaryParts(exponent10) {
+  let remaining = Math.abs(exponent10);
+  let result = { mantissa: 0.5, exponent2: 1 };
+  let factor = { mantissa: 0.625, exponent2: 4 }; // 10 = 0.625 * 2^4 exactly.
+  while (remaining > 0) {
+    if (remaining % 2 === 1) result = multiplyBinaryParts(result, factor);
+    remaining = Math.floor(remaining / 2);
+    if (remaining > 0) factor = multiplyBinaryParts(factor, factor);
+  }
+  if (exponent10 >= 0) return result;
+
+  let mantissa = 0.5 / result.mantissa;
+  let exponent2 = 1 - result.exponent2;
+  if (mantissa >= 1) {
+    mantissa *= 0.5;
+    exponent2 += 1;
+  }
+  return { mantissa, exponent2 };
+}
+
+function decimalBinaryParts(value) {
+  if (value.isZero()) return { mantissa: 0, exponent2: 0 };
+  const match = value.toExponential(17).match(/^(-?\d(?:\.\d+)?)e([+-]?\d+)$/);
+  if (!match) throw new RangeError('Could not read a Decimal scientific value.');
+  const coefficient = Number(match[1]);
+  const exponent10 = Number(match[2]);
+  const coefficientExponent = Math.floor(Math.log2(Math.abs(coefficient))) + 1;
+  const coefficientParts = {
+    mantissa: coefficient / (2 ** coefficientExponent),
+    exponent2: coefficientExponent,
+  };
+  return multiplyBinaryParts(coefficientParts, powerOfTenBinaryParts(exponent10));
+}
+
+function decomposeDecimalValues(values, DecimalType) {
+  const parts = values.map((value) => decimalBinaryParts(new DecimalType(value)));
+  const nonZeroExponents = parts
+    .filter((part) => part.mantissa !== 0)
+    .map((part) => part.exponent2);
+  let exponent2 = nonZeroExponents.length ? Math.max(...nonZeroExponents) : 0;
+  let mantissas = parts.map((part) => {
+    if (part.mantissa === 0) return 0;
+    const difference = part.exponent2 - exponent2;
+    return difference < -1074 ? 0 : part.mantissa * (2 ** difference);
+  });
+  if (mantissas.every((value) => value === 0)) return { mantissas, exponent2: 0 };
+  const maximumMantissa = Math.max(...mantissas.map(Math.abs));
+  if (maximumMantissa >= 2) {
+    exponent2 += 1;
+    mantissas = mantissas.map((value) => value * 0.5);
+  } else if (maximumMantissa < 1) {
+    exponent2 -= 1;
+    mantissas = mantissas.map((value) => value * 2);
+  }
+  if (!Number.isInteger(exponent2) || !mantissas.every(Number.isFinite)) {
+    throw new RangeError('Could not encode a full-range reference value.');
+  }
+  return { mantissas, exponent2 };
+}
+
+function appendScaledValues(mantissaTarget, exponentTarget, values, DecimalType) {
+  const scaled = decomposeDecimalValues(values, DecimalType);
+  mantissaTarget.push(...scaled.mantissas);
+  exponentTarget.push(scaled.exponent2);
+  return scaled;
+}
+
+function needsFullRangeJacobian(vector, DecimalType) {
+  const threshold = new DecimalType('1e-36');
+  const radius = vectorRadius(vector);
+  const polarRadius = vector[0].times(vector[0]).plus(vector[2].times(vector[2])).sqrt();
+  return radius.lessThan(threshold) || polarRadius.lessThan(threshold);
 }
 
 export function computeReferenceOrbit({
@@ -286,8 +388,8 @@ export function computeReferenceOrbit({
   if (!Number.isInteger(iterations) || iterations < 1 || iterations > 512) {
     throw new RangeError('Iterations must be an integer between 1 and 512.');
   }
-  if (!['decimal', 'float64'].includes(jacobianPrecision)) {
-    throw new RangeError('Jacobian precision must be decimal or float64.');
+  if (!['decimal', 'float64', 'adaptive'].includes(jacobianPrecision)) {
+    throw new RangeError('Jacobian precision must be decimal, float64, or adaptive.');
   }
   if (!Number.isFinite(bailout) || bailout <= 1) throw new RangeError('Bailout must be greater than one.');
 
@@ -299,54 +401,78 @@ export function computeReferenceOrbit({
   const positions = [];
   const radii = [];
   const jacobians = [];
+  const positionMantissas = [];
+  const positionExponents = [];
+  const radiusMantissas = [];
+  const radiusExponents = [];
+  const jacobianMantissas = [];
+  const jacobianExponents = [];
   const exactOrbit = [];
   let singularSteps = 0;
+  let fullRangeJacobianSteps = 0;
   let escaped = false;
 
+  let currentRadius = vectorRadius(z);
   appendVector(positions, z);
+  appendScaledValues(positionMantissas, positionExponents, z, DecimalType);
   if (includeExact) appendExactVector(exactOrbit, z);
-  radii.push(vectorRadius(z).toNumber());
+  radii.push(currentRadius.toNumber());
+  appendScaledValues(radiusMantissas, radiusExponents, [currentRadius], DecimalType);
 
   for (let step = 0; step < iterations; step += 1) {
-    if (radii[radii.length - 1] > bailout) {
+    if (currentRadius.greaterThan(bailout)) {
       escaped = true;
       break;
     }
 
     let powered;
     if (includeJacobians) {
-      const evaluation = jacobianPrecision === 'float64'
-        ? powerEightWithJacobianNumber(z)
-        : powerEightWithJacobian(z, DecimalType);
-      powered = jacobianPrecision === 'float64' ? powerEightDecimal(z, DecimalType) : evaluation.value;
+      const fullRange = jacobianPrecision === 'decimal'
+        || (jacobianPrecision === 'adaptive' && needsFullRangeJacobian(z, DecimalType));
+      const evaluation = fullRange
+        ? powerEightWithJacobian(z, DecimalType)
+        : powerEightWithJacobianNumber(z);
+      if (fullRange) fullRangeJacobianSteps += 1;
+      powered = fullRange ? evaluation.value : powerEightDecimal(z, DecimalType);
       if (evaluation.singular) singularSteps += 1;
-      jacobians.push(...evaluation.jacobian.map((component) => (
-        typeof component === 'number' ? component : component.toNumber()
-      )));
+      const jacobianDecimals = evaluation.jacobian.map((component) => new DecimalType(component));
+      jacobians.push(...jacobianDecimals.map((component) => component.toNumber()));
+      appendScaledValues(jacobianMantissas, jacobianExponents, jacobianDecimals, DecimalType);
     } else {
       powered = powerEightDecimal(z, DecimalType);
     }
     z = powered.map((component, axis) => component.plus(c[axis]));
+    currentRadius = vectorRadius(z);
     appendVector(positions, z);
+    appendScaledValues(positionMantissas, positionExponents, z, DecimalType);
     if (includeExact) appendExactVector(exactOrbit, z);
-    radii.push(vectorRadius(z).toNumber());
+    radii.push(currentRadius.toNumber());
+    appendScaledValues(radiusMantissas, radiusExponents, [currentRadius], DecimalType);
   }
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     formula: 'mandelbulb-power-8-spherical',
     positionLayout: 'xyz',
+    rangeEncoding: 'shared-binary-exponent',
     jacobianLayout: 'row-major-3x3',
     jacobianPrecision,
     precisionDigits,
     guardDigits: DEFAULT_GUARD_DIGITS,
     center: { x: c[0].toString(), y: c[1].toString(), z: c[2].toString() },
-    steps: radii.length - 1,
-    escaped: escaped || radii[radii.length - 1] > bailout,
+    steps: radiusExponents.length - 1,
+    escaped: escaped || currentRadius.greaterThan(bailout),
     singularSteps,
+    fullRangeJacobianSteps,
     positions: new Float64Array(positions),
     radii: new Float64Array(radii),
     jacobians: new Float64Array(jacobians),
+    positionMantissas: new Float64Array(positionMantissas),
+    positionExponents: new Int32Array(positionExponents),
+    radiusMantissas: new Float64Array(radiusMantissas),
+    radiusExponents: new Int32Array(radiusExponents),
+    jacobianMantissas: new Float64Array(jacobianMantissas),
+    jacobianExponents: new Int32Array(jacobianExponents),
     exactOrbit: includeExact ? exactOrbit : undefined,
   };
 }
