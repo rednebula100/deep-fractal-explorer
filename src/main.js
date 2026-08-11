@@ -174,7 +174,7 @@ async function buildSecondaryReferences({
       const hierarchyLevels = Math.max(
         ...referencePool.map((orbit) => Math.ceil(Math.log2(Math.max(1, orbit.steps)))),
       );
-      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${hierarchyLevels}-level HBLA · ${referenceIterations} Jacobians each · ${fullRangeSteps} full-range steps · ${totalDurationMs.toFixed(1)} ms total`;
+      referenceStatus.textContent = `${precisionDigits} digits · ${referencePool.length}/5 references · GPU feedback ${pressure.invalidPixels}/${pressure.sampleCount} · ${hierarchyLevels}-level HBLA/JET2 · ${referenceIterations} Jacobian + Hessian jets each · ${fullRangeSteps} full-range steps · ${totalDurationMs.toFixed(1)} ms total`;
       invalidate(false);
     } catch (error) {
       if (error?.name === 'AbortError') return;
@@ -267,7 +267,7 @@ async function buildReference({ automatic = false, rollbackOnFailure = automatic
       ? ` · ${reference.fullRangeJacobianSteps} full-range steps`
       : '';
     const hierarchyNote = reference.steps > 1
-      ? ` · ${Math.ceil(Math.log2(reference.steps))}-level HBLA`
+      ? ` · ${Math.ceil(Math.log2(reference.steps))}-level HBLA/JET2`
       : '';
     const refinementNote = reference.refinement
       ? reference.refinement.bracketed

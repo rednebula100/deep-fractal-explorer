@@ -147,7 +147,21 @@ The fixed block wall is now replaced by a non-conformal BLA hierarchy:
 - Packed hierarchies are cached by reference object, so adding a feedback-driven secondary reference does not rebuild every previously accepted hierarchy on the main thread.
 - The adaptive reference budget now grows to 512 steps. The per-ray perturbation loop remains capped at 192 operations, but a valid hierarchy skip can consume hundreds of reference steps in one operation.
 
-High-order series approximation is intentionally deferred. The spherical 3D Power-8 map would require bounded multivariate second- and higher-order tensors, plus special handling around the polar axis; applying a complex-plane polynomial series directly would not be a safe translation. The axis-conditioning gate is still conservative rather than a formal interval-arithmetic Hessian proof, and difficult nonlinear regions can still exhaust the 192-operation budget.
+This milestone still used a first-order axis-conditioning gate. Difficult nonlinear regions could therefore fall through to a subtraction of two almost equal spherical-power values.
+
+## P-XR-JET2 Hessian and pole-chart milestone
+
+The first nonlinear remainder and polar-axis walls are now handled explicitly:
+
+- Forward-mode automatic differentiation carries a symmetric `3x3` Hessian for each of the three Power-8 outputs. Ordinary steps compute the tensor on the unit direction and use the map's degree-eight homogeneity to restore the `radius^6` scale; extreme and near-axis steps use the full Decimal second-order dual path.
+- The 27 tensor entries share a full-range binary exponent. Symmetry reduces the GPU payload to 18 mantissas in six texture rows per reference step, so a 512-step jet texture is `512x6` (48 KiB) instead of increasing the already max-width HBLA texture.
+- The transverse pole radius `sqrt(x^2 + z^2)` has its own mantissa and exponent. It survives even when `x` and `z` are more than 324 decimal orders below the axial component and disappear from the reference's shared vector exponent.
+- Each HBLA block now carries a transported curvature envelope. Lookup accepts a skip only when the full affine path remains inside the Cartesian pole chart and the accumulated `1/2 H delta^2` error stays at least ten binary bits below the predicted delta scale.
+- A per-step sample first tries the affine Jacobian recurrence. If its second-order remainder is too large, the shader evaluates `J delta + 1/2 H[delta, delta] + deltaC` directly in exponent-separated form. This avoids the unstable `F(Z + delta) - F(Z)` subtraction that produced static-like pixels at deep zoom.
+- The quadratic chart is accepted only when an inflated third-order envelope keeps the remaining `O(|delta|^3)` term below the same accuracy budget. Outside that chart the old nonlinear continuation remains as a last resort, and exact-axis references remain invalid so GPU feedback can request a healthier nearby orbit.
+- A 160-digit, 512-step non-escaping reference builds 512 valid jets in about 1.1 seconds on the development machine. The same 620-digit orbit remains about 8.3 seconds off-thread; hierarchy and jet packing take about 16 ms.
+
+This is a bounded second-order local model, not unrestricted interval arithmetic. The Hessian and third-order envelopes are deliberately inflated analytic bounds for a half-pole-radius Cartesian chart. Exact polar-axis crossings and a ray that leaves every available chart can still exhaust the 192-operation budget. Higher-order multivariate series remain deferred because coefficient storage grows rapidly and the spherical chart must remain explicit at every order.
 
 ## Research sources
 
@@ -158,6 +172,9 @@ High-order series approximation is intentionally deferred. The spherical 3D Powe
 - [Claude Heiland-Allen, series approximation and its coefficient-growth limit](https://mathr.co.uk/web/m-series-approximation.html)
 - [Fraktaler 3, BLA lookup, singular-value validity, and critical references](https://fraktaler.mathr.co.uk/fraktaler-3-1.2.html)
 - [Claude Heiland-Allen, rebasing and non-conformal BLA construction](https://www.mathr.co.uk/web/deep-zoom.html)
+- [Parisé, Breton, and Rochon, algebraic foundation and spherical Power maps for the Mandelbulb](https://arxiv.org/abs/2206.06332)
+- [CMI Analysis II notes, multivariate Taylor remainder and Hessian](https://www.cmi.ac.in/~pramath/ANA2/Lectures/Lecture16.pdf)
+- [Notre Dame curvilinear-coordinate notes, non-uniqueness of spherical coordinates on the axis](https://www3.nd.edu/~powers/ame.60612/notes/notes.pdf)
 - [Claude Heiland-Allen, multi-reference perturbation glitch study](https://mathr.co.uk/blog/2014-03-31_perturbation_glitches.html)
 - [Kalles Fraktaler manual, automatic glitch correction and reference selection](https://mathr.co.uk/kf/manual.html)
 - [Claude Heiland-Allen, rebasing, critical orbits, and multiple references](https://www.mathr.co.uk/blog/2022-02-21_deep_zoom_theory_and_practice_again.html)

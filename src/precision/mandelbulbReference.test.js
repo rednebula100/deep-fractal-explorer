@@ -3,9 +3,12 @@ import Decimal from 'decimal.js';
 import { DecimalVector3 } from './DecimalVector3.js';
 import {
   computeLinearPerturbation,
+  computeQuadraticPerturbation,
   computeReferenceOrbit,
   createDecimalType,
   powerEightDecimal,
+  powerEightJetEnvelopeLog2,
+  powerEightNumber,
   powerEightWithJacobian,
   powerEightWithJacobianNumber,
   refineReferenceCenter,
@@ -35,8 +38,14 @@ describe('arbitrary-precision Mandelbulb foundation', () => {
     expect(reference.positions.length).toBe((reference.steps + 1) * 3);
     expect(reference.positionMantissas.length).toBe(reference.positions.length);
     expect(reference.positionExponents.length).toBe(reference.steps + 1);
+    expect(reference.poleRadiusMantissas.length).toBe(reference.steps + 1);
+    expect(reference.poleRadiusExponents.length).toBe(reference.steps + 1);
     expect(reference.jacobianMantissas.length).toBe(reference.jacobians.length);
     expect(reference.jacobianExponents.length).toBe(reference.steps);
+    expect(reference.hessians.length).toBe(reference.steps * 27);
+    expect(reference.hessianMantissas.length).toBe(reference.hessians.length);
+    expect(reference.hessianExponents.length).toBe(reference.steps);
+    expect(reference.hessianValid.every((value) => value === 1)).toBe(true);
     expect(reference.exactOrbit.length).toBe(reference.positions.length);
     expect(reference.singularSteps).toBe(0);
   });
@@ -122,13 +131,141 @@ describe('arbitrary-precision Mandelbulb foundation', () => {
       const expected = decimalEvaluation.jacobian[index].toNumber();
       expect(numericEvaluation.jacobian[index]).toBeCloseTo(expected, 12);
     }
+    for (let index = 0; index < 27; index += 1) {
+      const expected = decimalEvaluation.hessian[index].toNumber();
+      expect(numericEvaluation.hessian[index]).toBeCloseTo(expected, 10);
+    }
     const reference = computeReferenceOrbit({
-      center: { x: '-0.18', y: '0.42', z: '0.11' },
+      center: { x: '0.23', y: '-0.31', z: '0.17' },
       precisionDigits: 120,
-      iterations: 12,
+      iterations: 1,
       jacobianPrecision: 'float64',
     });
     expect(reference.jacobianPrecision).toBe('float64');
+    for (let index = 0; index < 27; index += 1) {
+      expect(reference.hessians[index]).toBeCloseTo(decimalEvaluation.hessian[index].toNumber(), 10);
+    }
+  });
+
+  it('matches the second-order jet against central differences of the Jacobian', () => {
+    const point = [0.23, -0.31, 0.17];
+    const evaluation = powerEightWithJacobianNumber(point);
+    const differenceStep = 1e-5;
+    for (let derivativeAxis = 0; derivativeAxis < 3; derivativeAxis += 1) {
+      const plus = [...point];
+      const minus = [...point];
+      plus[derivativeAxis] += differenceStep;
+      minus[derivativeAxis] -= differenceStep;
+      const plusJacobian = powerEightWithJacobianNumber(plus).jacobian;
+      const minusJacobian = powerEightWithJacobianNumber(minus).jacobian;
+      for (let output = 0; output < 3; output += 1) {
+        for (let gradientAxis = 0; gradientAxis < 3; gradientAxis += 1) {
+          const finiteDifference = (
+            plusJacobian[output * 3 + gradientAxis]
+            - minusJacobian[output * 3 + gradientAxis]
+          ) / (2 * differenceStep);
+          const analytic = evaluation.hessian[
+            output * 9 + gradientAxis * 3 + derivativeAxis
+          ];
+          expect(analytic).toBeCloseTo(finiteDifference, 6);
+        }
+      }
+    }
+  });
+
+  it('uses the Cartesian Hessian jet to reduce nearby-orbit error', () => {
+    const center = { x: '-0.18', y: '0.42', z: '0.11' };
+    const delta = { x: 7e-4, y: -4e-4, z: 2e-4 };
+    const reference = computeReferenceOrbit({
+      center,
+      precisionDigits: 120,
+      iterations: 2,
+    });
+    const direct = computeReferenceOrbit({
+      center: {
+        x: String(Number(center.x) + delta.x),
+        y: String(Number(center.y) + delta.y),
+        z: String(Number(center.z) + delta.z),
+      },
+      precisionDigits: 120,
+      iterations: 2,
+      includeJacobians: false,
+    });
+    const linear = computeLinearPerturbation(reference, delta).deltas;
+    const quadratic = computeQuadraticPerturbation(reference, delta).deltas;
+    const actual = [0, 1, 2].map((axis) => direct.positions[3 + axis] - reference.positions[3 + axis]);
+    const linearError = Math.hypot(...actual.map((component, axis) => component - linear[3 + axis]));
+    const quadraticError = Math.hypot(...actual.map((component, axis) => component - quadratic[3 + axis]));
+
+    expect(quadraticError).toBeLessThan(linearError * 0.01);
+  });
+
+  it('marks the exact polar axis as singular but keeps a nearby Cartesian jet finite', () => {
+    const DecimalType = createDecimalType(120);
+    const axis = powerEightWithJacobianNumber([0, 0.7, 0]);
+    const nearAxis = powerEightWithJacobianNumber([1e-8, 0.7, -2e-8]);
+    expect(axis.singular).toBe(true);
+    expect(nearAxis.singular).toBe(false);
+    expect(nearAxis.hessian.every(Number.isFinite)).toBe(true);
+
+    const reference = computeReferenceOrbit({
+      center: { x: '1e-8', y: '0.7', z: '-2e-8' },
+      precisionDigits: DecimalType.precision - 24,
+      iterations: 1,
+    });
+    expect(reference.hessianValid[0]).toBe(1);
+  });
+
+  it('preserves a pole chart radius beyond the component range of a shared exponent', () => {
+    const reference = computeReferenceOrbit({
+      center: { x: '1e-400', y: '0.7', z: '-2e-400' },
+      precisionDigits: 500,
+      iterations: 1,
+      jacobianPrecision: 'adaptive',
+    });
+    expect(reference.positionMantissas[0]).toBe(0);
+    expect(reference.poleRadiusMantissas[0]).not.toBe(0);
+    expect(reference.poleRadiusExponents[0]).toBeLessThan(-1300);
+    expect(reference.hessianValid[0]).toBe(1);
+    expect(reference.hessianMantissas.some((component) => component !== 0)).toBe(true);
+  });
+
+  it('keeps sampled Hessians and quadratic remainders inside the pole-aware envelopes', () => {
+    const points = [
+      [0.23, -0.31, 0.17],
+      [0.015, 0.7, -0.02],
+      [1e-4, -0.8, -2e-4],
+    ];
+    const direction = [0.36, -0.48, 0.8];
+    for (const point of points) {
+      const radius = Math.hypot(...point);
+      const poleRadius = Math.hypot(point[0], point[2]);
+      const envelope = powerEightJetEnvelopeLog2(Math.log2(radius), Math.log2(poleRadius));
+      const evaluation = powerEightWithJacobianNumber(point);
+      expect(Math.log2(Math.hypot(...evaluation.hessian))).toBeLessThan(envelope.hessian);
+
+      const deltaMagnitude = poleRadius / 8;
+      const delta = direction.map((component) => component * deltaMagnitude);
+      const shifted = point.map((component, axis) => component + delta[axis]);
+      const actual = powerEightNumber(shifted).map((component, output) => (
+        component - powerEightNumber(point)[output]
+      ));
+      const approximation = [0, 1, 2].map((output) => {
+        let value = 0;
+        for (let row = 0; row < 3; row += 1) {
+          value += evaluation.jacobian[output * 3 + row] * delta[row];
+          for (let column = 0; column < 3; column += 1) {
+            value += 0.5 * delta[row]
+              * evaluation.hessian[output * 9 + row * 3 + column]
+              * delta[column];
+          }
+        }
+        return value;
+      });
+      const remainder = Math.hypot(...actual.map((component, axis) => component - approximation[axis]));
+      const remainderBound = (2 ** envelope.thirdOrder) * (deltaMagnitude ** 3) / 6;
+      expect(remainder).toBeLessThan(remainderBound);
+    }
   });
 
   it('retains a reference orbit and Jacobian far below binary64 range', () => {
@@ -149,6 +286,9 @@ describe('arbitrary-precision Mandelbulb foundation', () => {
     expect(reference.positionExponents[0]).toBeLessThan(-1600);
     expect(reference.jacobianMantissas.some((component) => component !== 0)).toBe(true);
     expect(reference.jacobianExponents[0]).toBeLessThan(-10000);
+    expect(reference.hessianMantissas.some((component) => component !== 0)).toBe(true);
+    expect(reference.hessianExponents[0]).toBeLessThan(-9000);
+    expect(reference.hessianValid[0]).toBe(1);
     expect(reference.fullRangeJacobianSteps).toBe(2);
     expect(relativeError.lessThan('2e-14')).toBe(true);
   });

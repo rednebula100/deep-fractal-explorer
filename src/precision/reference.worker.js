@@ -84,8 +84,14 @@ self.addEventListener('message', (event) => {
         result.positionExponents.buffer,
         result.radiusMantissas.buffer,
         result.radiusExponents.buffer,
+        result.poleRadiusMantissas.buffer,
+        result.poleRadiusExponents.buffer,
         result.jacobianMantissas.buffer,
         result.jacobianExponents.buffer,
+        result.hessians.buffer,
+        result.hessianMantissas.buffer,
+        result.hessianExponents.buffer,
+        result.hessianValid.buffer,
       ],
     );
   } catch (error) {

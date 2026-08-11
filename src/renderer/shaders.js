@@ -37,6 +37,7 @@ export const fractalFragmentShader = /* glsl */ `
   uniform sampler2D uReferenceOrbitMeta;
   uniform sampler2D uReferenceJacobians;
   uniform sampler2D uReferenceJacobiansScaled;
+  uniform sampler2D uReferenceHessians;
   uniform sampler2D uReferenceBlocks;
   uniform vec2 uResolution;
   uniform vec2 uJitter;
@@ -85,6 +86,7 @@ export const fractalFragmentShader = /* glsl */ `
   const int MAX_PERTURB_OPERATIONS = 192;
   const int MAX_BLA_LEVELS = 9;
   const int REFERENCE_BLOCK_TEXELS = 8;
+  const int REFERENCE_HESSIAN_ROWS = 6;
   const int MAX_REFERENCE_ORBITS = 5;
   const int MAX_XRAY_STEPS = 160;
   const float BAILOUT = 4.0;
@@ -343,6 +345,38 @@ export const fractalFragmentShader = /* glsl */ `
     ), delta.exponent + row0.a);
   }
 
+  float applySymmetricQuadratic(vec3 delta, vec4 diagonal, vec4 mixed) {
+    return diagonal.x * delta.x * delta.x
+      + diagonal.y * delta.y * delta.y
+      + diagonal.z * delta.z * delta.z
+      + 2.0 * (
+        diagonal.w * delta.x * delta.y
+        + mixed.x * delta.x * delta.z
+        + mixed.y * delta.y * delta.z
+      );
+  }
+
+  ScaledVector3 applyScaledReferenceQuadratic(
+    int referenceIndex,
+    int step,
+    ScaledVector3 delta,
+    out bool jetValid
+  ) {
+    int rowOffset = referenceIndex * REFERENCE_HESSIAN_ROWS;
+    vec4 diagonal0 = texelFetch(uReferenceHessians, ivec2(step, rowOffset), 0);
+    vec4 mixed0 = texelFetch(uReferenceHessians, ivec2(step, rowOffset + 1), 0);
+    vec4 diagonal1 = texelFetch(uReferenceHessians, ivec2(step, rowOffset + 2), 0);
+    vec4 mixed1 = texelFetch(uReferenceHessians, ivec2(step, rowOffset + 3), 0);
+    vec4 diagonal2 = texelFetch(uReferenceHessians, ivec2(step, rowOffset + 4), 0);
+    vec4 mixed2 = texelFetch(uReferenceHessians, ivec2(step, rowOffset + 5), 0);
+    jetValid = mixed0.w > 0.5 && mixed1.w > 0.5 && mixed2.w > 0.5;
+    return normalizeScaledVector(vec3(
+      applySymmetricQuadratic(delta.mantissa, diagonal0, mixed0),
+      applySymmetricQuadratic(delta.mantissa, diagonal1, mixed1),
+      applySymmetricQuadratic(delta.mantissa, diagonal2, mixed2)
+    ), delta.exponent * 2.0 + mixed0.z - 1.0);
+  }
+
   float scaledVectorLog2Length(ScaledVector3 value) {
     float magnitude = length(value.mantissa);
     return magnitude == 0.0 ? -1e30 : log2(magnitude) + value.exponent;
@@ -372,9 +406,21 @@ export const fractalFragmentShader = /* glsl */ `
     return radius.mantissa == 0.0 ? -1e30 : log2(abs(radius.mantissa)) + radius.exponent;
   }
 
-  float referenceConditioningRadiusLog2(int referenceIndex, int step) {
+  float referencePoleRadiusLog2(int referenceIndex, int step) {
     vec2 packed = texelFetch(uReferenceOrbitMeta, ivec2(step, referenceIndex), 0).zw;
     return packed.x == 0.0 ? -1e30 : log2(abs(packed.x)) + packed.y;
+  }
+
+  float referenceHessianEnvelopeLog2(int referenceIndex, int step) {
+    float radiusLog2 = referenceRadiusLog2(referenceIndex, step);
+    float poleRadiusLog2 = referencePoleRadiusLog2(referenceIndex, step);
+    return 17.0 + 8.0 * radiusLog2 - 2.0 * poleRadiusLog2;
+  }
+
+  float referenceThirdOrderEnvelopeLog2(int referenceIndex, int step) {
+    float radiusLog2 = referenceRadiusLog2(referenceIndex, step);
+    float poleRadiusLog2 = referencePoleRadiusLog2(referenceIndex, step);
+    return 28.0 + 8.0 * radiusLog2 - 3.0 * poleRadiusLog2;
   }
 
   ScaledVector3 applyScaledMatrixRows(
@@ -530,7 +576,18 @@ export const fractalFragmentShader = /* glsl */ `
           float combinedBound = max(inputBound, centerBound) + 1.0;
           bool withinBudget = step + blockLength <= referenceSteps
             && step + blockLength <= uOrbitIterations;
-          if (withinBudget && combinedBound < blockMeta.w - 12.0) {
+          bool withinCartesianChart = combinedBound < blockMeta.w - 1.0;
+          if (!withinBudget || !withinCartesianChart) continue;
+          float curvatureTransportLog2 = texelFetch(
+            uReferenceBlocks,
+            ivec2(block * REFERENCE_BLOCK_TEXELS + 1, textureRow),
+            0
+          ).w;
+          float curvatureErrorLog2 = curvatureTransportLog2
+            + log2(max(float(blockLength), 1.0))
+            - 1.0
+            + 2.0 * combinedBound;
+          if (curvatureErrorLog2 < combinedBound - 10.0) {
             delta = applyReferenceBlock(referenceIndex, level, block, delta, deltaC);
             derivative = applyReferenceDerivativeBlock(
               referenceIndex,
@@ -563,23 +620,54 @@ export const fractalFragmentShader = /* glsl */ `
       ScaledScalar radius = normalizeScaledScalar(length(z.mantissa), z.exponent);
       derivative = scaledDerivativeStepFromRadius(derivative, radius);
 
-      float conditioningLog2 = referenceConditioningRadiusLog2(referenceIndex, step);
-      float relativeLog2 = scaledVectorLog2Length(delta) - conditioningLog2;
-      if (nonlinear || relativeLog2 > -8.0) {
+      float deltaLog2 = scaledVectorLog2Length(delta);
+      float poleRadiusLog2 = referencePoleRadiusLog2(referenceIndex, step);
+      bool withinCartesianChart = deltaLog2 < poleRadiusLog2 - 1.0;
+      ScaledVector3 linearizedDelta = addScaledVectors(
+        applyScaledReferenceJacobian(referenceIndex, step, delta),
+        deltaC
+      );
+      float linearScaleLog2 = scaledVectorLog2Length(linearizedDelta);
+      float firstOrderErrorLog2 = referenceHessianEnvelopeLog2(referenceIndex, step)
+        - 1.0
+        + 2.0 * deltaLog2;
+      bool firstOrderSafe = !nonlinear
+        && withinCartesianChart
+        && firstOrderErrorLog2 < linearScaleLog2 - 10.0;
+      if (firstOrderSafe) {
+        delta = linearizedDelta;
+      } else if (!nonlinear && deltaLog2 < poleRadiusLog2 - 2.0) {
+        bool jetValid;
+        ScaledVector3 quadraticDelta = applyScaledReferenceQuadratic(
+          referenceIndex,
+          step,
+          delta,
+          jetValid
+        );
+        ScaledVector3 secondOrderDelta = addScaledVectors(linearizedDelta, quadraticDelta);
+        float thirdOrderErrorLog2 = referenceThirdOrderEnvelopeLog2(referenceIndex, step)
+          - 2.5849625
+          + 3.0 * deltaLog2;
+        bool secondOrderSafe = !nonlinear
+          && jetValid
+          && thirdOrderErrorLog2 < scaledVectorLog2Length(secondOrderDelta) - 10.0;
+        if (secondOrderSafe) {
+          delta = secondOrderDelta;
+        } else {
+          nonlinear = true;
+          ScaledVector3 nonlinearDifference = subtractScaledVectors(
+            powerEightScaled(z),
+            powerEightScaled(reference)
+          );
+          delta = addScaledVectors(nonlinearDifference, deltaC);
+        }
+      } else {
         nonlinear = true;
         ScaledVector3 nonlinearDifference = subtractScaledVectors(
           powerEightScaled(z),
           powerEightScaled(reference)
         );
-        delta = addScaledVectors(
-          nonlinearDifference,
-          deltaC
-        );
-      } else {
-        delta = addScaledVectors(
-          applyScaledReferenceJacobian(referenceIndex, step, delta),
-          deltaC
-        );
+        delta = addScaledVectors(nonlinearDifference, deltaC);
       }
       step += 1;
     }
