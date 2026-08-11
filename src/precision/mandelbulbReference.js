@@ -476,6 +476,28 @@ function appendScaledValues(mantissaTarget, exponentTarget, values, DecimalType)
   return scaled;
 }
 
+export function encodeReferenceOrbitDelta(exactOrbit, originExactOrbit, precisionDigits = 160) {
+  validatePrecisionDigits(precisionDigits);
+  if (!Array.isArray(exactOrbit) || !Array.isArray(originExactOrbit)
+    || exactOrbit.length === 0 || exactOrbit.length % 3 !== 0
+    || originExactOrbit.length < exactOrbit.length) {
+    throw new RangeError('Exact reference orbits must contain compatible xyz string vectors.');
+  }
+  const DecimalType = createDecimalType(precisionDigits);
+  const mantissas = [];
+  const exponents = [];
+  for (let offset = 0; offset < exactOrbit.length; offset += 3) {
+    const difference = [0, 1, 2].map((axis) => (
+      new DecimalType(exactOrbit[offset + axis]).minus(originExactOrbit[offset + axis])
+    ));
+    appendScaledValues(mantissas, exponents, difference, DecimalType);
+  }
+  return {
+    mantissas: new Float64Array(mantissas),
+    exponents: new Int32Array(exponents),
+  };
+}
+
 function needsFullRangeJacobian(vector, DecimalType) {
   const threshold = new DecimalType('1e-36');
   const radius = vectorRadius(vector);

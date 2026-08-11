@@ -163,6 +163,19 @@ The first nonlinear remainder and polar-axis walls are now handled explicitly:
 
 This is a bounded second-order local model, not unrestricted interval arithmetic. The Hessian and third-order envelopes are deliberately inflated analytic bounds for a half-pole-radius Cartesian chart. Exact polar-axis crossings and a ray that leaves every available chart can still exhaust the 192-operation budget. Higher-order multivariate series remain deferred because coefficient storage grows rapidly and the spherical chart must remain explicit at every order.
 
+## P-XR-ATLAS mid-orbit rebasing milestone
+
+The multiple references now form an orbit atlas instead of acting only as whole-orbit retries:
+
+- The primary worker retains its exact Decimal orbit. Each secondary worker subtracts that orbit from its own before rounding, then returns `R_j - R_0` as normalized vector mantissas plus a shared binary exponent for every step. Reference separations around `1e-120` therefore survive even when both absolute coordinates round to the same binary64 value.
+- When a pixel's active delta approaches its pole-chart boundary, enters nonlinear fallback, or satisfies the perturbation glitch pressure test, the shader compares all available charts at the current iteration. The score is `log2(|delta_j|) - log2(poleRadius_j)` with explicit chart and glitch validity gates.
+- Switching from orbit `i` to `j` uses `delta_j = delta_i + (R_i - R_0) - (R_j - R_0)`. The actual pixel orbit and distance derivative continue at the same iteration; there is no restart and the new chart may immediately resume HBLA or JET2 evaluation.
+- GPU feedback now samples a `13x7` diagnostic grid and requests references only for rays that remain invalid after rebasing. Empty feedback ends atlas construction instead of speculatively building four corner references. Each accepted reference triggers another diagnostic pass, matching the finite-progress strategy used by automatic glitch correction.
+- The existing whole-orbit retry remains as a final numerical diversity fallback, but most pole and cancellation pressure can now be resolved inside a single perturbation pass.
+- Encoding one 160-digit, 513-vector inter-reference orbit takes about 27 ms on the development machine. Its CPU mantissa/exponent payload is about 14 KiB and its packed GPU row is about 8 KiB, so the atlas metadata is small compared with the Hessian and HBLA textures.
+
+The atlas is intentionally capped at five references and its GPU delta mantissas remain float32. It greatly reduces chart exhaustion but does not make the spherical Power-8 map differentiable on the exact polar axis. A future tier can add a genuinely axis-regular map representation or higher-order local series.
+
 ## Research sources
 
 - [Daniel White's original Mandelbulb account and deep-zoom examples](https://www.skytopia.com/project/fractal/mandelbulb.html)

@@ -6,6 +6,7 @@ import {
   computeQuadraticPerturbation,
   computeReferenceOrbit,
   createDecimalType,
+  encodeReferenceOrbitDelta,
   powerEightDecimal,
   powerEightJetEnvelopeLog2,
   powerEightNumber,
@@ -21,6 +22,36 @@ describe('arbitrary-precision Mandelbulb foundation', () => {
     const moved = anchor.addOffset({ x: '1e-200', y: '-2e-210', z: '3e-220' });
     expect(moved.subtract(anchor)).toEqual({ x: '1e-200', y: '-2e-210', z: '3e-220' });
     expect(moved.toNumbers().x).toBe(1);
+  });
+
+  it('encodes inter-reference orbit deltas below binary64 resolution', () => {
+    const precisionDigits = 180;
+    const nearbyX = `0.1${'0'.repeat(118)}1`;
+    const origin = computeReferenceOrbit({
+      center: { x: '0.1', y: '0.2', z: '-0.15' },
+      precisionDigits,
+      iterations: 4,
+      includeExact: true,
+    });
+    const nearby = computeReferenceOrbit({
+      center: { x: nearbyX, y: '0.2', z: '-0.15' },
+      precisionDigits,
+      iterations: 4,
+      includeExact: true,
+    });
+    const encoded = encodeReferenceOrbitDelta(
+      nearby.exactOrbit,
+      origin.exactOrbit,
+      precisionDigits,
+    );
+    const DecimalType = Decimal.clone({ precision: precisionDigits });
+    const reconstructed = new DecimalType(encoded.mantissas[0].toPrecision(17))
+      .times(new DecimalType(2).pow(encoded.exponents[0]));
+
+    expect(nearby.positions[0]).toBe(origin.positions[0]);
+    expect(encoded.mantissas[0]).not.toBe(0);
+    expect(encoded.exponents[0]).toBeLessThan(-390);
+    expect(reconstructed.minus('1e-120').abs().dividedBy('1e-120').lessThan('2e-14')).toBe(true);
   });
 
   it('computes a deterministic high-precision reference orbit payload', () => {

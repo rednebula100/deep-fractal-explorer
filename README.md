@@ -34,9 +34,9 @@ A real-time Mandelbulb explorer built for calm, continuous dives instead of nois
 | FP32 | Normal navigation | Fast general-power Mandelbulb | World-space float precision |
 | DF48 | Power 8, distance `< 2.5e-4` | High/low coordinate arithmetic and stable local rays | Practical deep exploration, not arbitrary precision |
 | P-DF48 | Power 8, distortion 1, deep reference available | BigFloat CPU reference plus first-order GPU Jacobian deltas | Experimental float delta path; not yet hundreds of digits |
-| P-XR-JET2×1…5 | Power 8, boundary-refined deep reference active | Full-range Jacobian/Hessian jets, curvature-gated hierarchical BLA, independent pole chart, streamed references, log-distance marching | 500-digit range and 512-step reference hierarchies are tested; exact-axis crossings can still consume the finite per-ray operation budget |
+| P-XR-ATLAS×1…5 | Power 8, boundary-refined deep reference active | Full-range Jacobian/Hessian jets, curvature-gated hierarchical BLA, independent pole charts, mid-orbit reference rebasing, failure-driven references, log-distance marching | 500-digit range and 512-step reference hierarchies are tested; exact-axis crossings can still consume the finite per-ray operation budget |
 
-The P-XR-JET2 path keeps camera anchors as decimal strings and encodes view scale, reference positions, radii, pole radii, Jacobians, Hessians, deltas, derivatives, and BLA transforms as normalized mantissas plus base-2 exponents. The worker builds an `O(M)` hierarchy of 2, 4, 8, … step affine approximations; each GPU sample selects the longest aligned skip whose propagated Hessian remainder stays below the accuracy budget. When one affine step is not accurate enough, the shader evaluates the local Cartesian jet `J delta + 1/2 H[delta, delta]` without subtracting two nearly equal spherical-power values. An independently scaled transverse pole radius keeps this chart usable even when the reference's x/z components are hundreds of orders smaller than its axial component. GPU feedback places additional references where the chart still fails. This is a real extended-range renderer, but it is not a proof of unlimited correct geometry. See [the deep-zoom design note](docs/DEEP_ZOOM.md).
+The P-XR-ATLAS path keeps camera anchors as decimal strings and encodes view scale, reference positions, radii, pole radii, Jacobians, Hessians, deltas, derivatives, BLA transforms, and inter-reference orbit deltas as normalized mantissas plus base-2 exponents. The worker builds an `O(M)` hierarchy of 2, 4, 8, … step affine approximations; each GPU sample selects the longest aligned skip whose propagated Hessian remainder stays below the accuracy budget. When one affine step is not accurate enough, the shader evaluates the local Cartesian jet `J delta + 1/2 H[delta, delta]` without subtracting two nearly equal spherical-power values. When a pole chart or glitch margin collapses, it can switch to a safer reference during the same orbit instead of restarting the whole estimate. GPU feedback adds references only where the atlas still fails. This is a real extended-range renderer, but it is not a proof of unlimited correct geometry. See [the deep-zoom design note](docs/DEEP_ZOOM.md).
 
 ## Run locally
 
@@ -68,7 +68,7 @@ npm run check
 - `H`: hide or show the interface
 
 Power 8 is the optimized and deep-precision path. Other powers remain available in FP32 for exploration.
-At P-XR-JET2 depths, orbit rotation, zoom, and right-drag panning stay available. Panning moves immediately in reference-relative local coordinates; after input settles, a Decimal anchor is computed off-thread and committed only if the view has not moved again.
+At P-XR-ATLAS depths, orbit rotation, zoom, and right-drag panning stay available. Panning moves immediately in reference-relative local coordinates; after input settles, a Decimal anchor is computed off-thread and committed only if the view has not moved again.
 
 ## Performance model
 

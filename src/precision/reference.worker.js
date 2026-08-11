@@ -1,6 +1,7 @@
 import {
   computeReferenceOrbit,
   createDecimalType,
+  encodeReferenceOrbitDelta,
   refineReferenceCenter,
   refineReferenceCenterNumber,
 } from './mandelbulbReference.js';
@@ -61,12 +62,24 @@ self.addEventListener('message', (event) => {
       result = computeReferenceOrbit({
         ...options,
         center: candidateCenter,
+        includeExact: options.includeExact || Boolean(options.rebaseOriginOrbit),
         refineSurface: undefined,
       });
       appliedBias = biasFactor;
       if (!result.escaped) break;
     }
     if (refinement) result.refinement = { ...refinement, interiorBias: appliedBias };
+    if (options.rebaseOriginOrbit) {
+      const rebaseDelta = encodeReferenceOrbitDelta(
+        result.exactOrbit,
+        options.rebaseOriginOrbit,
+        options.precisionDigits,
+      );
+      result.rebaseDeltaMantissas = rebaseDelta.mantissas;
+      result.rebaseDeltaExponents = rebaseDelta.exponents;
+      result.rebaseDeltaLayout = 'xyz-relative-to-primary-orbit';
+      if (!options.retainExactOrbit) result.exactOrbit = undefined;
+    }
     result.localOffset = localOffsetFromOrigin(
       result.center,
       options.localOrigin,
@@ -92,6 +105,10 @@ self.addEventListener('message', (event) => {
         result.hessianMantissas.buffer,
         result.hessianExponents.buffer,
         result.hessianValid.buffer,
+        ...(result.rebaseDeltaMantissas ? [
+          result.rebaseDeltaMantissas.buffer,
+          result.rebaseDeltaExponents.buffer,
+        ] : []),
       ],
     );
   } catch (error) {

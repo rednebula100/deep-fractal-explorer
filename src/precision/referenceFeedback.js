@@ -1,17 +1,11 @@
-const DEFAULT_GRID_WIDTH = 9;
-const DEFAULT_GRID_HEIGHT = 5;
+const DEFAULT_GRID_WIDTH = 13;
+const DEFAULT_GRID_HEIGHT = 7;
 const DEFAULT_REFERENCE_COUNT = 4;
 
 function squaredDistance(a, b) {
   const x = a[0] - b[0];
   const y = a[1] - b[1];
   return x * x + y * y;
-}
-
-function fallbackOffsets(halfWidth, halfHeight) {
-  const x = halfWidth * 0.72;
-  const y = halfHeight * 0.72;
-  return [[-x, -y], [x, -y], [-x, y], [x, y]];
 }
 
 export function selectReferenceOffsets(
@@ -69,18 +63,6 @@ export function selectReferenceOffsets(
       }
     }
     selected.push(candidates.splice(bestIndex, 1)[0].offset);
-  }
-
-  const minimumSeparationSquared = diagonalSquared * 0.025;
-  for (const fallback of fallbackOffsets(halfWidth, halfHeight)) {
-    if (selected.length >= limit) break;
-    if (selected.every((offset) => squaredDistance(offset, fallback) > minimumSeparationSquared)) {
-      selected.push(fallback);
-    }
-  }
-  for (const fallback of fallbackOffsets(halfWidth, halfHeight)) {
-    if (selected.length >= limit) break;
-    selected.push(fallback);
   }
 
   return {
